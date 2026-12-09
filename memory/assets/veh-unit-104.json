@@ -1,11 +1,67 @@
 {
   "asset_id": "veh-unit-104",
-  "unit_number": "104",
-  "vin": "1FTFW1E84NFA12345",
+  "unit_number": "Unit 104",
+  "vin": "1FF135PAASF001983",
   "workorder_ids": [
-    "wo-20261209-001"
+    "wo-20261209-001",
+    "wo-1796844452000"
   ],
   "recent_observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T19:27:32.000Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Alright, I'm looking at this 135P. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T19:27:32.000Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796844452000/obs-002.jpg",
+      "subject": "Unit 104",
+      "observation": "Vehicle snapshot attached from Android capture UI",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T19:28:25.317714+00:00",
+      "source_type": "text",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Cabin needs to be cleaned.",
+      "confidence": 0.9,
+      "state": "in_progress",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T19:27:32.000Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Alright, I'm looking at this 135P. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T19:27:32.000Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796844452000/obs-002.jpg",
+      "subject": "Unit 104",
+      "observation": "Vehicle snapshot attached from Android capture UI",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
     {
       "obs_id": "obs-002",
       "observed_at": "2026-12-09T11:12:25-06:00",
@@ -51,5 +107,5 @@
       "supersedes_obs_id": null
     }
   ],
-  "updated_at": "2026-12-09T17:58:24.890708+00:00"
+  "updated_at": "2026-12-09T19:28:25.317751+00:00"
 }
