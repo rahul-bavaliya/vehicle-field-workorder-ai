@@ -1,0 +1,139 @@
+{
+  "workorder_id": "wo-1796852495137",
+  "asset_id": "veh-unknown",
+  "status": "draft",
+  "priority": "medium",
+  "title": "GENERAL EQUIPMENT INSPECTION",
+  "workorder_draft_timestamp": "2026-12-09T21:41:35.962506+00:00",
+  "created_at": "2026-12-09T21:41:35.137Z",
+  "updated_at": "2026-12-09T21:41:35.966104+00:00",
+  "asset": {
+    "asset_id": null,
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "make_model_year": null
+  },
+  "summary": {
+    "primary_symptom": "GENERAL EQUIPMENT INSPECTION",
+    "customer_complaint": "GENERAL EQUIPMENT INSPECTION",
+    "cause": null,
+    "correct": null
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-001.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-002.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-003.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-004",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-004.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [],
+  "draft_memory": {
+    "workorder_id": "wo-1796852495137",
+    "draft_timestamp": "2026-12-09T21:41:35.962506+00:00",
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "workorder_title": "GENERAL EQUIPMENT INSPECTION",
+    "customer_complaint": "GENERAL EQUIPMENT INSPECTION",
+    "cause": null,
+    "correct": null,
+    "active_observations": [
+      {
+        "obs_id": "obs-001",
+        "observed_at": "2026-12-09T21:41:35.137Z",
+        "source_type": "video",
+        "media_uri": "data/wo-1796852495137/obs-001.jpg",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+        "confidence": 0.8,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      },
+      {
+        "obs_id": "obs-002",
+        "observed_at": "2026-12-09T21:41:35.137Z",
+        "source_type": "video",
+        "media_uri": "data/wo-1796852495137/obs-002.jpg",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+        "confidence": 0.8,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      },
+      {
+        "obs_id": "obs-003",
+        "observed_at": "2026-12-09T21:41:35.137Z",
+        "source_type": "video",
+        "media_uri": "data/wo-1796852495137/obs-003.jpg",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+        "confidence": 0.8,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      },
+      {
+        "obs_id": "obs-004",
+        "observed_at": "2026-12-09T21:41:35.137Z",
+        "source_type": "video",
+        "media_uri": "data/wo-1796852495137/obs-004.jpg",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+        "confidence": 0.8,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      }
+    ],
+    "missing_info": []
+  },
+  "extraction_meta": {
+    "source": "deterministic_fallback",
+    "model": "deterministic-rules",
+    "token": {
+      "prompt_tokens": null,
+      "candidates_tokens": null,
+      "thoughts_tokens": null,
+      "total_tokens": null
+    },
+    "media_fetch": []
+  }
+}

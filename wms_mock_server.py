@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from extractor import extract_workorder_enrichment, format_all_caps_observation
+from extractor import extract_workorder_enrichment, to_all_caps_or_none
 from memory.store import ContextMemoryStore
 
 app = FastAPI(title="WMS Mock Receiver & Context Memory")
@@ -35,6 +35,8 @@ class LiveObservationUpdate(BaseModel):
     source_type: str = Field(default="text", pattern="^(audio|image|text|fused)$")
     subject: str | None = None
     observation: str
+    cause: str | None = None
+    correct: str | None = None
     confidence: float = Field(default=0.9, ge=0.0, le=1.0)
     state: str = Field(default="in_progress", pattern="^(unverified|in_progress|resolved|superseded)$")
     supersedes_obs_id: str | None = None
@@ -118,6 +120,8 @@ async def receive_workorder(request: Request):
     saved_images = save_observation_images(payload)
     wo_memory = store.ingest_payload(payload)
     asset_info = wo_memory.get("asset") or {}
+    summary_info = wo_memory.get("summary") or {}
+    wo_obj = (payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {})
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_file = OUT_DIR / f"wms_{stamp}.json"
@@ -126,17 +130,26 @@ async def receive_workorder(request: Request):
     return {
         "MAKE": asset_info.get("make"),
         "MODEL": asset_info.get("model"),
+        "SERIAL NUMBER": asset_info.get("serial_number"),
         "WORKORDER ID": wo_memory.get("workorder_id"),
         "WORKORDER TITLE": wo_memory.get("title"),
+        "CUSTOMER COMPLAINT": summary_info.get("customer_complaint"),
+        "CAUSE": summary_info.get("cause"),
+        "CORRECT": summary_info.get("correct"),
+        "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
+        "workorder": {
+            "workorder_id": wo_memory.get("workorder_id"),
+            "status": wo_memory.get("status"),
+            "title": wo_memory.get("title"),
+            "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
+            "original_source_data": wo_memory.get("original_source_data") or wo_obj.get("original_source_data") or {},
+        },
+        "draft_memory": wo_memory.get("draft_memory"),
+        "extraction_meta": wo_memory.get("extraction_meta"),
         "status": "accepted_by_mock_wms",
-        "workorder_status": wo_memory.get("status"),
         "saved_to": str(out_file),
         "saved_images": saved_images,
-        "asset_id": wo_memory.get("asset_id"),
-        "asset": asset_info,
-        "summary": wo_memory.get("summary"),
         "observations": wo_memory.get("observations", []),
-        "observation_count": len(wo_memory.get("observations", [])),
     }
 
 
@@ -156,25 +169,27 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
 
     now = datetime.now(timezone.utc).isoformat()
     next_num = len(wo.get("observations", [])) + 1
-    existing_obs = wo.get("observations", [])
-    prior_caps = existing_obs[-1]["observation"] if existing_obs else ""
-    prior_complaint = None
-    if "COMPLAINT:" in prior_caps:
-        prior_complaint = prior_caps.split("COMPLAINT:", 1)[1].split("|", 1)[0].strip()
+    summary_info = wo.get("summary") or {}
 
-    formatted_obs = format_all_caps_observation(
-        complaint=prior_complaint or wo.get("summary", {}).get("primary_symptom"),
-        cause=update.observation if update.state != "resolved" else prior_caps.split("CAUSE:", 1)[1].split("|", 1)[0].strip() if "CAUSE:" in prior_caps else None,
-        correction=update.observation if update.state == "resolved" or "CAUSE:" in prior_caps else update.observation,
+    complaint_caps = to_all_caps_or_none(summary_info.get("customer_complaint")) or "GENERAL EQUIPMENT INSPECTION"
+    cause_caps = to_all_caps_or_none(update.cause) or to_all_caps_or_none(summary_info.get("cause"))
+    correct_caps = to_all_caps_or_none(update.correct) or to_all_caps_or_none(
+        update.observation if update.state == "resolved" else summary_info.get("correct")
     )
+
+    obs_parts = [f"CUSTOMER COMPLAINT: {complaint_caps}"]
+    if cause_caps:
+        obs_parts.append(f"CAUSE: {cause_caps}")
+    if correct_caps:
+        obs_parts.append(f"CORRECT: {correct_caps}")
 
     new_obs = {
         "obs_id": update.obs_id or f"obs-{next_num:03d}",
         "observed_at": now,
         "source_type": update.source_type,
         "media_uri": update.media_uri,
-        "subject": (update.subject or wo.get("asset", {}).get("unit_number") or wo["asset_id"]).upper(),
-        "observation": formatted_obs,
+        "subject": (update.subject or wo.get("asset", {}).get("make") or wo["asset_id"]).upper(),
+        "observation": " | ".join(obs_parts),
         "confidence": update.confidence,
         "state": update.state,
         "supersedes_obs_id": update.supersedes_obs_id,
@@ -186,9 +201,17 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
             "status": update.workorder_status or wo.get("status", "in_progress"),
             "priority": wo.get("priority", "medium"),
             "title": wo.get("title", workorder_id)[:200],
+            "workorder_draft_timestamp": wo.get("workorder_draft_timestamp") or now,
+            "original_source_data": wo.get("original_source_data") or {},
         },
         "asset": wo.get("asset", {"asset_id": wo["asset_id"]}),
-        "summary": wo.get("summary", {}),
+        "summary": {
+            **summary_info,
+            "customer_complaint": complaint_caps,
+            "cause": cause_caps,
+            "correct": correct_caps,
+        },
+        "extraction_meta": wo.get("extraction_meta") or {},
         "context_memory": {
             "observations": [new_obs],
             "missing_info": [

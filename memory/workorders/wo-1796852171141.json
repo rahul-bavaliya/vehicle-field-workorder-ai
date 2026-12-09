@@ -1,0 +1,73 @@
+{
+  "workorder_id": "wo-1796852171141",
+  "asset_id": "veh-unknown",
+  "status": "draft",
+  "priority": "medium",
+  "title": "FIELD INSPECTION CAPTURE",
+  "workorder_draft_timestamp": "2026-12-09T21:36:11.285502+00:00",
+  "created_at": "2026-12-09T21:36:11.141Z",
+  "updated_at": "2026-12-09T21:36:11.286186+00:00",
+  "asset": {
+    "asset_id": null,
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "make_model_year": null
+  },
+  "summary": {
+    "primary_symptom": "FIELD INSPECTION CAPTURE",
+    "customer_complaint": "FIELD INSPECTION CAPTURE",
+    "cause": null,
+    "correct": null
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:36:11.141Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [],
+  "draft_memory": {
+    "workorder_id": "wo-1796852171141",
+    "draft_timestamp": "2026-12-09T21:36:11.285502+00:00",
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "workorder_title": "FIELD INSPECTION CAPTURE",
+    "customer_complaint": "FIELD INSPECTION CAPTURE",
+    "cause": null,
+    "correct": null,
+    "active_observations": [
+      {
+        "obs_id": "obs-001",
+        "observed_at": "2026-12-09T21:36:11.141Z",
+        "source_type": "video",
+        "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+        "confidence": 0.8,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      }
+    ],
+    "missing_info": []
+  },
+  "extraction_meta": {
+    "source": "deterministic_fallback",
+    "model": "deterministic-rules",
+    "token": {
+      "prompt_tokens": null,
+      "candidates_tokens": null,
+      "thoughts_tokens": null,
+      "total_tokens": null
+    },
+    "media_fetch": []
+  }
+}

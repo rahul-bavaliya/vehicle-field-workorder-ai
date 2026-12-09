@@ -1,0 +1,95 @@
+{
+  "workorder_id": "wo-1796853031755",
+  "asset_id": "1FF135PAASF001983",
+  "status": "draft",
+  "priority": "medium",
+  "title": "EQUIPMENT CLEANING & WASH",
+  "workorder_draft_timestamp": "2026-12-09T21:50:31.838629+00:00",
+  "created_at": "2026-12-09T21:50:31.755Z",
+  "updated_at": "2026-12-09T21:50:31.840910+00:00",
+  "asset": {
+    "asset_id": null,
+    "make": "JOHN DEERE",
+    "model": "135P",
+    "serial_number": "1FF135PAASF001983",
+    "make_model_year": "JOHN DEERE 135P"
+  },
+  "summary": {
+    "primary_symptom": "MUD AND DEBRIS BUILDUP",
+    "customer_complaint": "MUD AND DEBRIS BUILDUP",
+    "cause": "HEY I VE GOT THE JOHN",
+    "correct": "EQUIPMENT CLEANING WASH"
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:50:31.755Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "JOHN DEERE",
+      "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: HEY I VE GOT THE JOHN | CORRECT: EQUIPMENT CLEANING WASH",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T21:50:31.755Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796853031755/obs-002.jpg",
+      "subject": "JOHN DEERE",
+      "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: HEY I VE GOT THE JOHN | CORRECT: EQUIPMENT CLEANING WASH",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [],
+  "draft_memory": {
+    "workorder_id": "wo-1796853031755",
+    "draft_timestamp": "2026-12-09T21:50:31.838629+00:00",
+    "make": "JOHN DEERE",
+    "model": "135P",
+    "serial_number": "1FF135PAASF001983",
+    "workorder_title": "EQUIPMENT CLEANING & WASH",
+    "customer_complaint": "MUD AND DEBRIS BUILDUP",
+    "cause": "HEY I VE GOT THE JOHN",
+    "correct": "EQUIPMENT CLEANING WASH",
+    "active_observations": [
+      {
+        "obs_id": "obs-001",
+        "observed_at": "2026-12-09T21:50:31.755Z",
+        "source_type": "audio",
+        "media_uri": null,
+        "subject": "JOHN DEERE",
+        "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: HEY I VE GOT THE JOHN | CORRECT: EQUIPMENT CLEANING WASH",
+        "confidence": 0.85,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      },
+      {
+        "obs_id": "obs-002",
+        "observed_at": "2026-12-09T21:50:31.755Z",
+        "source_type": "image",
+        "media_uri": "data/wo-1796853031755/obs-002.jpg",
+        "subject": "JOHN DEERE",
+        "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: HEY I VE GOT THE JOHN | CORRECT: EQUIPMENT CLEANING WASH",
+        "confidence": 0.85,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      }
+    ],
+    "missing_info": []
+  },
+  "extraction_meta": {
+    "source": "deterministic_fallback",
+    "model": "deterministic-rules",
+    "token": {
+      "prompt_tokens": null,
+      "candidates_tokens": null,
+      "thoughts_tokens": null,
+      "total_tokens": null
+    },
+    "media_fetch": []
+  }
+}
