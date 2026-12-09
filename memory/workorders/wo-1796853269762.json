@@ -1,0 +1,151 @@
+{
+  "workorder_id": "wo-1796853269762",
+  "asset_id": "1FF135PAASF001983",
+  "status": "draft",
+  "priority": "medium",
+  "title": "EQUIPMENT CLEANING & WASH",
+  "workorder_draft_timestamp": "2026-12-09T21:54:30.302173+00:00",
+  "original_source_data": {
+    "captured_at": "2026-12-09T21:54:30.302173+00:00",
+    "schema_version": "1.0.0",
+    "transcript": "I've got the John Deere 135P here, serial number 1FF135PAASF001983.\n\nAs you can see, the machine is pretty dirty, especially around the tracks and undercarriage. There's quite a bit of mud and debris built up, so we need to get it properly washed out and cleaned up.\n\nWe also need to clean the cab. I haven't inspected the inside yet, so I'll need to get in there, check the overall condition, clean it out, and make sure everything is in good shape.\n\nWhile we're going through the cleaning, I'd also like to do a general inspection of the machine. We'll check the tracks, undercarriage, visible components, and look for any leaks, damage, or anything that might need attention.\n\nOnce everything is washed, cleaned, and inspected, we'll get it looking presentable and make sure it's ready for the next customer.\n\nI'd say this is a medium-priority job. It's not necessarily an emergency, but we should get it taken care of before the machine goes out again.",
+    "media_urls": {
+      "video_url": null,
+      "audio_url": null,
+      "image_url": null
+    },
+    "sources": [
+      {
+        "obs_id": "obs-001",
+        "source_type": "audio",
+        "media_uri": null,
+        "has_inline_media": false,
+        "raw_text": "I've got the John Deere 135P here, serial number 1FF135PAASF001983.\n\nAs you can see, the machine is pretty dirty, especially around the tracks and undercarriage. There's quite a bit of mud and debris built up, so we need to get it properly washed out and cleaned up.\n\nWe also need to clean the cab. I haven't inspected the inside yet, so I'll need to get in there, check the overall condition, clean it out, and make sure everything is in good shape.\n\nWhile we're going through the cleaning, I'd also like to do a general inspection of the machine. We'll check the tracks, undercarriage, visible components, and look for any leaks, damage, or anything that might need attention.\n\nOnce everything is washed, cleaned, and inspected, we'll get it looking presentable and make sure it's ready for the next customer.\n\nI'd say this is a medium-priority job. It's not necessarily an emergency, but we should get it taken care of before the machine goes out again.",
+        "observed_at": "2026-12-09T21:54:29.762Z"
+      },
+      {
+        "obs_id": "obs-002",
+        "source_type": "image",
+        "media_uri": "inline://photo_capture.jpg",
+        "has_inline_media": true,
+        "raw_text": "Photo provided for extraction",
+        "observed_at": "2026-12-09T21:54:29.762Z"
+      }
+    ]
+  },
+  "created_at": "2026-12-09T21:54:29.762Z",
+  "updated_at": "2026-12-09T21:54:30.304662+00:00",
+  "asset": {
+    "asset_id": null,
+    "make": "JOHN DEERE",
+    "model": "135P",
+    "serial_number": "1FF135PAASF001983",
+    "make_model_year": "JOHN DEERE 135P"
+  },
+  "summary": {
+    "primary_symptom": "MUD AND DEBRIS BUILDUP",
+    "customer_complaint": "MUD AND DEBRIS BUILDUP",
+    "cause": "I VE GOT THE JOHN DEERE",
+    "correct": "EQUIPMENT CLEANING WASH"
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:54:29.762Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "JOHN DEERE",
+      "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: I VE GOT THE JOHN DEERE | CORRECT: EQUIPMENT CLEANING WASH",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T21:54:29.762Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796853269762/obs-002.jpg",
+      "subject": "JOHN DEERE",
+      "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: I VE GOT THE JOHN DEERE | CORRECT: EQUIPMENT CLEANING WASH",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [],
+  "draft_memory": {
+    "workorder_id": "wo-1796853269762",
+    "draft_timestamp": "2026-12-09T21:54:30.302173+00:00",
+    "make": "JOHN DEERE",
+    "model": "135P",
+    "serial_number": "1FF135PAASF001983",
+    "workorder_title": "EQUIPMENT CLEANING & WASH",
+    "customer_complaint": "MUD AND DEBRIS BUILDUP",
+    "cause": "I VE GOT THE JOHN DEERE",
+    "correct": "EQUIPMENT CLEANING WASH",
+    "original_source_data": {
+      "captured_at": "2026-12-09T21:54:30.302173+00:00",
+      "schema_version": "1.0.0",
+      "transcript": "I've got the John Deere 135P here, serial number 1FF135PAASF001983.\n\nAs you can see, the machine is pretty dirty, especially around the tracks and undercarriage. There's quite a bit of mud and debris built up, so we need to get it properly washed out and cleaned up.\n\nWe also need to clean the cab. I haven't inspected the inside yet, so I'll need to get in there, check the overall condition, clean it out, and make sure everything is in good shape.\n\nWhile we're going through the cleaning, I'd also like to do a general inspection of the machine. We'll check the tracks, undercarriage, visible components, and look for any leaks, damage, or anything that might need attention.\n\nOnce everything is washed, cleaned, and inspected, we'll get it looking presentable and make sure it's ready for the next customer.\n\nI'd say this is a medium-priority job. It's not necessarily an emergency, but we should get it taken care of before the machine goes out again.",
+      "media_urls": {
+        "video_url": null,
+        "audio_url": null,
+        "image_url": null
+      },
+      "sources": [
+        {
+          "obs_id": "obs-001",
+          "source_type": "audio",
+          "media_uri": null,
+          "has_inline_media": false,
+          "raw_text": "I've got the John Deere 135P here, serial number 1FF135PAASF001983.\n\nAs you can see, the machine is pretty dirty, especially around the tracks and undercarriage. There's quite a bit of mud and debris built up, so we need to get it properly washed out and cleaned up.\n\nWe also need to clean the cab. I haven't inspected the inside yet, so I'll need to get in there, check the overall condition, clean it out, and make sure everything is in good shape.\n\nWhile we're going through the cleaning, I'd also like to do a general inspection of the machine. We'll check the tracks, undercarriage, visible components, and look for any leaks, damage, or anything that might need attention.\n\nOnce everything is washed, cleaned, and inspected, we'll get it looking presentable and make sure it's ready for the next customer.\n\nI'd say this is a medium-priority job. It's not necessarily an emergency, but we should get it taken care of before the machine goes out again.",
+          "observed_at": "2026-12-09T21:54:29.762Z"
+        },
+        {
+          "obs_id": "obs-002",
+          "source_type": "image",
+          "media_uri": "inline://photo_capture.jpg",
+          "has_inline_media": true,
+          "raw_text": "Photo provided for extraction",
+          "observed_at": "2026-12-09T21:54:29.762Z"
+        }
+      ]
+    },
+    "active_observations": [
+      {
+        "obs_id": "obs-001",
+        "observed_at": "2026-12-09T21:54:29.762Z",
+        "source_type": "audio",
+        "media_uri": null,
+        "subject": "JOHN DEERE",
+        "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: I VE GOT THE JOHN DEERE | CORRECT: EQUIPMENT CLEANING WASH",
+        "confidence": 0.85,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      },
+      {
+        "obs_id": "obs-002",
+        "observed_at": "2026-12-09T21:54:29.762Z",
+        "source_type": "image",
+        "media_uri": "data/wo-1796853269762/obs-002.jpg",
+        "subject": "JOHN DEERE",
+        "observation": "CUSTOMER COMPLAINT: MUD AND DEBRIS BUILDUP | CAUSE: I VE GOT THE JOHN DEERE | CORRECT: EQUIPMENT CLEANING WASH",
+        "confidence": 0.85,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      }
+    ],
+    "missing_info": []
+  },
+  "extraction_meta": {
+    "source": "deterministic_fallback",
+    "model": "deterministic-rules",
+    "token": {
+      "prompt_tokens": null,
+      "candidates_tokens": null,
+      "thoughts_tokens": null,
+      "total_tokens": null
+    },
+    "media_fetch": []
+  }
+}

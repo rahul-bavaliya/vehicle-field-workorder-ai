@@ -7,9 +7,161 @@
   "vin": null,
   "workorder_ids": [
     "wo-1796848149027",
-    "wo-1796848521131"
+    "wo-1796848521131",
+    "wo-1796851848045",
+    "wo-1796851948378",
+    "wo-1796851955461",
+    "wo-1796851956822",
+    "wo-1796851957963",
+    "wo-1796851975890",
+    "wo-1796852171141",
+    "wo-1796852263754",
+    "wo-1796852495137"
   ],
   "recent_observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-001.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-002.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-003.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-004",
+      "observed_at": "2026-12-09T21:41:35.137Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796852495137/obs-004.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: GENERAL EQUIPMENT INSPECTION",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:37:43.754Z",
+      "source_type": "audio",
+      "media_uri": "file://YTSave.to_YouTube_Media_gKy4V0aIKi0_Skid-Steer-Track-Removal-John-Deere-333g_006_128k.m4a",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T21:37:43.754Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:36:11.141Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:32:55.890Z",
+      "source_type": "image",
+      "media_uri": "https://www.steeltracks.com/wp-content/uploads/2026/03/135p-banner.jpg",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:32:37.962Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:32:36.822Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:32:35.461Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:32:28.378Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: FIELD INSPECTION CAPTURE",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:30:48.045Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: VIDEO_URL=HTTPS://WWW.YOUTUBE.COM/WATCH?V=GKY4V0AIKI0; VIDEO:HTTPS://WWW.YOUTUBE.COM/WATCH?V=GKY4V0AIKI0",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
     {
       "obs_id": "obs-001",
       "observed_at": "2026-12-09T20:35:21.131Z",
@@ -77,5 +229,5 @@
       "supersedes_obs_id": null
     }
   ],
-  "updated_at": "2026-12-09T20:35:26.940998+00:00"
+  "updated_at": "2026-12-09T21:41:35.966104+00:00"
 }

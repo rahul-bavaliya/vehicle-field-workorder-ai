@@ -1,5 +1,4 @@
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -30,11 +29,9 @@ class ContextMemoryStore:
         if not path.exists():
             return {
                 "asset_id": asset_id,
-                "unit_number": None,
                 "make": None,
                 "model": None,
                 "serial_number": None,
-                "vin": None,
                 "workorder_ids": [],
                 "recent_observations": [],
                 "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -47,40 +44,39 @@ class ContextMemoryStore:
         asset_meta = payload.get("asset") if isinstance(payload.get("asset"), dict) else {}
         summary_meta = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
         ctx_meta = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
+        extraction_meta = payload.get("extraction_meta") if isinstance(payload.get("extraction_meta"), dict) else {}
 
         wo_id = wo_meta.get("workorder_id") or "wo-unknown"
-        if asset_meta.get("asset_id"):
-            asset_id = asset_meta["asset_id"]
-        else:
-            seed = asset_meta.get("unit_number") or asset_meta.get("serial_number") or asset_meta.get("vin") or "unknown"
-            slug = re.sub(r"[^a-z0-9]+", "-", str(seed).lower()).strip("-") or "unknown"
-            asset_id = f"veh-{slug}"
-            asset_meta["asset_id"] = asset_id
-
-        asset_mem = self.get_asset_memory(asset_id)
-        for k in ("unit_number", "make", "model", "serial_number", "vin"):
-            if not asset_meta.get(k) and asset_mem.get(k):
-                asset_meta[k] = asset_mem[k]
+        asset_id = asset_meta.get("asset_id") or asset_meta.get("serial_number") or "veh-unknown"
+        draft_ts = (
+            payload.get("workorder_draft_timestamp")
+            or wo_meta.get("workorder_draft_timestamp")
+            or now
+        )
+        original_source = wo_meta.get("original_source_data") if isinstance(wo_meta.get("original_source_data"), dict) else {}
 
         existing = self.get_workorder_memory(wo_id) or {
             "workorder_id": wo_id,
             "asset_id": asset_id,
             "status": wo_meta.get("status", "draft"),
-            "priority": wo_meta.get("priority", summary_meta.get("severity", "medium")),
-            "title": str(wo_meta.get("title") or f"{asset_id} Inspection")[:200],
-            "description": wo_meta.get("description", ""),
+            "priority": wo_meta.get("priority", "medium"),
+            "title": str(wo_meta.get("title") or f"{asset_id} INSPECTION")[:200].upper(),
+            "workorder_draft_timestamp": draft_ts,
+            "original_source_data": original_source,
             "created_at": wo_meta.get("created_at", now),
             "updated_at": now,
             "asset": asset_meta,
             "summary": summary_meta,
             "observations": [],
             "missing_info": [],
+            "draft_memory": payload.get("draft_memory") or {},
+            "extraction_meta": extraction_meta,
         }
 
         if not isinstance(existing.get("asset"), dict):
             existing["asset"] = {}
-        for k in ("unit_number", "make", "model", "serial_number", "vin", "make_model_year"):
-            if asset_meta.get(k):
+        for k in ("make", "model", "serial_number", "unit_number", "vin", "make_model_year"):
+            if asset_meta.get(k) is not None:
                 existing["asset"][k] = asset_meta[k]
 
         if wo_meta.get("status"):
@@ -88,11 +84,14 @@ class ContextMemoryStore:
         if wo_meta.get("priority"):
             existing["priority"] = wo_meta["priority"]
         if wo_meta.get("title"):
-            existing["title"] = str(wo_meta["title"])[:200]
-        if wo_meta.get("description"):
-            existing["description"] = wo_meta["description"]
-        if summary_meta.get("primary_symptom") or summary_meta.get("subsystem") or summary_meta.get("suggested_parts"):
+            existing["title"] = str(wo_meta["title"])[:200].upper()
+        if original_source and not existing.get("original_source_data"):
+            existing["original_source_data"] = original_source
+        existing["workorder_draft_timestamp"] = draft_ts
+        if summary_meta:
             existing["summary"] = summary_meta
+        if extraction_meta:
+            existing["extraction_meta"] = extraction_meta
 
         obs_by_id = {
             o["obs_id"]: o
@@ -110,7 +109,7 @@ class ContextMemoryStore:
             for obs in incoming_obs:
                 if not isinstance(obs, dict):
                     continue
-                clean_obs = {k: v for k, v in obs.items() if k != "photo_base64"}
+                clean_obs = {k: v for k, v in obs.items() if k not in ("photo_base64", "media_base64")}
                 clean_obs.setdefault("state", "unverified")
                 clean_obs.setdefault("supersedes_obs_id", None)
 
@@ -131,15 +130,30 @@ class ContextMemoryStore:
         existing["missing_info"] = list(dict.fromkeys(existing_missing + incoming_missing))
         existing["updated_at"] = now
 
+        active_obs = [o for o in existing["observations"] if o.get("state") != "superseded"]
+        existing["draft_memory"] = {
+            "workorder_id": wo_id,
+            "draft_timestamp": draft_ts,
+            "make": existing["asset"].get("make"),
+            "model": existing["asset"].get("model"),
+            "serial_number": existing["asset"].get("serial_number"),
+            "workorder_title": existing.get("title"),
+            "customer_complaint": existing.get("summary", {}).get("customer_complaint"),
+            "cause": existing.get("summary", {}).get("cause"),
+            "correct": existing.get("summary", {}).get("correct"),
+            "original_source_data": existing.get("original_source_data", {}),
+            "active_observations": active_obs,
+            "missing_info": existing["missing_info"],
+        }
+
         self._wo_path(wo_id).write_text(json.dumps(existing, indent=2), encoding="utf-8")
 
-        for k in ("unit_number", "make", "model", "serial_number", "vin"):
+        asset_mem = self.get_asset_memory(asset_id)
+        for k in ("make", "model", "serial_number"):
             if existing["asset"].get(k):
                 asset_mem[k] = existing["asset"][k]
         if wo_id not in asset_mem["workorder_ids"]:
             asset_mem["workorder_ids"].append(wo_id)
-
-        active_obs = [o for o in existing["observations"] if o.get("state") != "superseded"]
         asset_mem["recent_observations"] = (active_obs + asset_mem.get("recent_observations", []))[:25]
         asset_mem["updated_at"] = now
         self._asset_path(asset_id).write_text(json.dumps(asset_mem, indent=2), encoding="utf-8")
@@ -156,18 +170,21 @@ class ContextMemoryStore:
         superseded_obs = [o for o in observations if o.get("state") == "superseded"]
 
         return {
-            "workorder_id": wo["workorder_id"],
-            "asset_id": wo["asset_id"],
+            "MAKE": wo.get("asset", {}).get("make"),
+            "MODEL": wo.get("asset", {}).get("model"),
+            "SERIAL NUMBER": wo.get("asset", {}).get("serial_number"),
+            "WORKORDER ID": wo["workorder_id"],
+            "WORKORDER TITLE": wo.get("title"),
+            "CUSTOMER COMPLAINT": wo.get("summary", {}).get("customer_complaint"),
+            "CAUSE": wo.get("summary", {}).get("cause"),
+            "CORRECT": wo.get("summary", {}).get("correct"),
+            "workorder_draft_timestamp": wo.get("workorder_draft_timestamp"),
+            "original_source_data": wo.get("original_source_data", {}),
+            "draft_memory": wo.get("draft_memory", {}),
+            "extraction_meta": wo.get("extraction_meta", {}),
             "status": wo["status"],
-            "priority": wo["priority"],
-            "title": wo.get("title"),
-            "description": wo.get("description"),
-            "asset": wo.get("asset", {}),
-            "summary": wo.get("summary", {}),
-            "primary_symptom": wo.get("summary", {}).get("primary_symptom"),
             "active_observations": active_obs,
             "superseded_observation_count": len(superseded_obs),
-            "missing_info": wo.get("missing_info", []),
             "prior_workorders_for_asset": [w for w in asset.get("workorder_ids", []) if w != workorder_id],
         }
 
@@ -184,13 +201,14 @@ class ContextMemoryStore:
 
         ready_to_close = len(open_obs) == 0 and len(missing_info) == 0
         return {
-            "workorder_id": wo["workorder_id"],
-            "asset_id": wo["asset_id"],
-            "current_status": wo["status"],
-            "priority": wo["priority"],
-            "title": wo.get("title"),
-            "asset": wo.get("asset", {}),
-            "description": wo.get("description"),
+            "MAKE": wo.get("asset", {}).get("make"),
+            "MODEL": wo.get("asset", {}).get("model"),
+            "SERIAL NUMBER": wo.get("asset", {}).get("serial_number"),
+            "WORKORDER ID": wo["workorder_id"],
+            "WORKORDER TITLE": wo.get("title"),
+            "workorder_draft_timestamp": wo.get("workorder_draft_timestamp"),
+            "original_source_data": wo.get("original_source_data", {}),
+            "draft_memory": wo.get("draft_memory", {}),
             "ready_to_close": ready_to_close,
             "blockers": {
                 "open_observations_count": len(open_obs),
@@ -202,10 +220,4 @@ class ContextMemoryStore:
                 "resolved": len(resolved_obs),
                 "superseded": len(superseded_obs),
             },
-            "primary_symptom": wo.get("summary", {}).get("primary_symptom"),
-            "closeout_summary": (
-                f"{wo['asset_id']} ({wo['workorder_id']}): {len(resolved_obs)} resolved, "
-                f"{len(superseded_obs)} superseded, {len(open_obs)} open, "
-                f"{len(missing_info)} missing info items."
-            ),
         }

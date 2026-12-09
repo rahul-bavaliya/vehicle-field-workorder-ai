@@ -1,0 +1,95 @@
+{
+  "workorder_id": "wo-1796852263754",
+  "asset_id": "veh-unknown",
+  "status": "draft",
+  "priority": "medium",
+  "title": "AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+  "workorder_draft_timestamp": "2026-12-09T21:37:46.509628+00:00",
+  "created_at": "2026-12-09T21:37:43.754Z",
+  "updated_at": "2026-12-09T21:37:46.510047+00:00",
+  "asset": {
+    "asset_id": null,
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "make_model_year": null
+  },
+  "summary": {
+    "primary_symptom": "AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+    "customer_complaint": "AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+    "cause": null,
+    "correct": null
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T21:37:43.754Z",
+      "source_type": "audio",
+      "media_uri": "file://YTSave.to_YouTube_Media_gKy4V0aIKi0_Skid-Steer-Track-Removal-John-Deere-333g_006_128k.m4a",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T21:37:43.754Z",
+      "source_type": "video",
+      "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+      "subject": "ASSET",
+      "observation": "CUSTOMER COMPLAINT: AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [],
+  "draft_memory": {
+    "workorder_id": "wo-1796852263754",
+    "draft_timestamp": "2026-12-09T21:37:46.509628+00:00",
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "workorder_title": "AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+    "customer_complaint": "AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+    "cause": null,
+    "correct": null,
+    "active_observations": [
+      {
+        "obs_id": "obs-001",
+        "observed_at": "2026-12-09T21:37:43.754Z",
+        "source_type": "audio",
+        "media_uri": "file://YTSave.to_YouTube_Media_gKy4V0aIKi0_Skid-Steer-Track-Removal-John-Deere-333g_006_128k.m4a",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+        "confidence": 0.85,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      },
+      {
+        "obs_id": "obs-002",
+        "observed_at": "2026-12-09T21:37:43.754Z",
+        "source_type": "video",
+        "media_uri": "https://www.youtube.com/watch?v=gKy4V0aIKi0",
+        "subject": "ASSET",
+        "observation": "CUSTOMER COMPLAINT: AUDIO PROVIDED: YTSAVE.TO_YOUTUBE_MEDIA_GKY4V0AIKI0_SKID-STEER-TRACK-REMOVAL-JOHN-DEERE-333G_006_128K.M4A",
+        "confidence": 0.8,
+        "state": "unverified",
+        "supersedes_obs_id": null
+      }
+    ],
+    "missing_info": []
+  },
+  "extraction_meta": {
+    "source": "deterministic_fallback",
+    "model": "deterministic-rules",
+    "token": {
+      "prompt_tokens": null,
+      "candidates_tokens": null,
+      "thoughts_tokens": null,
+      "total_tokens": null
+    },
+    "media_fetch": []
+  }
+}
