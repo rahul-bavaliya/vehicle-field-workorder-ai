@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vehicle Field Capture (Day 2)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #111; }
+    .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    label { display: block; font-size: 13px; font-weight: 600; margin-top: 8px; }
+    input, select, textarea, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 15px; }
+    button { background: #1a56db; color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #4b5563; }
+    button.speak { background: #0f766e; }
+    img { max-width: 100%; border-radius: 8px; margin-top: 8px; display: none; }
+    pre { background: #111827; color: #e5e7eb; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+    .row { display: flex; gap: 8px; }
+    .row > button { flex: 1; }
+  </style>
+</head>
+<body>
+  <h2>Vehicle Field Capture (Day 2)</h2>
+
+  <div class="card">
+    <label for="unitId">Unit / Asset ID</label>
+    <input id="unitId" value="Unit 104" />
+
+    <label for="vin">VIN (Optional)</label>
+    <input id="vin" placeholder="e.g., 1FTFW1E84NFA12345" />
+
+    <label for="severity">Severity</label>
+    <select id="severity">
+      <option value="low">low</option>
+      <option value="medium" selected>medium</option>
+      <option value="high">high</option>
+      <option value="critical">critical</option>
+    </select>
+  </div>
+
+  <div class="card">
+    <label for="photoInput">1. Snap Vehicle Photo</label>
+    <input id="photoInput" type="file" accept="image/*" capture="environment" />
+    <img id="preview" alt="Captured vehicle preview" />
+
+    <label for="notes">2. Voice / Field Observation</label>
+    <textarea id="notes" rows="3" placeholder="Tap Mic or type what you see/hear..."></textarea>
+    <div class="row">
+      <button type="button" class="speak" id="micBtn">🎤 Speak Note</button>
+      <button type="button" class="secondary" id="readbackBtn">🔊 Read Back</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="endpointUrl">Target Endpoint (Mock WMS or Backend)</label>
+    <input id="endpointUrl" value="https://curly-train-vrjqr747w7wcxg75-8000.app.github.dev/wms/workorders" />
+    <button type="button" id="sendBtn" style="margin-top:12px;">Send Capture Payload</button>
+    <p id="statusText"></p>
+    <pre id="payloadPreview"></pre>
+  </div>
+
+  <script>
+    let photoDataUrl = null;
+    const photoInput = document.getElementById("photoInput");
+    const preview = document.getElementById("preview");
+    const notesEl = document.getElementById("notes");
+    const statusText = document.getElementById("statusText");
+    const payloadPreview = document.getElementById("payloadPreview");
+
+    photoInput.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        photoDataUrl = reader.result;
+        preview.src = photoDataUrl;
+        preview.style.display = "block";
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById("micBtn").addEventListener("click", () => {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        alert("Speech recognition not supported in this browser; type your note instead.");
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.lang = "en-US";
+      rec.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        notesEl.value = notesEl.value ? `${notesEl.value} ${transcript}` : transcript;
+      };
+      rec.start();
+    });
+
+    function buildPayload() {
+      const now = new Date().toISOString();
+      const unit = document.getElementById("unitId").value.trim() || "UNKNOWN-UNIT";
+      const vin = document.getElementById("vin").value.trim() || null;
+      const severity = document.getElementById("severity").value;
+      const note = notesEl.value.trim() || "Visual inspection capture";
+      const woId = "wo-" + Date.now();
+
+      const observations = [
+        {
+          obs_id: "obs-001",
+          observed_at: now,
+          source_type: "audio",
+          media_uri: null,
+          subject: unit,
+          observation: note,
+          confidence: 0.85,
+          state: "unverified",
+          supersedes_obs_id: null
+        }
+      ];
+
+      if (photoDataUrl) {
+        observations.push({
+          obs_id: "obs-002",
+          observed_at: now,
+          source_type: "image",
+          media_uri: `inline://snapshot/${unit.replace(/\s+/g, "_").toLowerCase()}.jpg`,
+          subject: unit,
+          observation: "Vehicle snapshot attached from Android capture UI",
+          confidence: 0.8,
+          state: "unverified",
+          supersedes_obs_id: null,
+          photo_base64: photoDataUrl
+        });
+      }
+
+      return {
+        schema_version: "1.0.0",
+        wms_export: { target_system: "unconnected_stub", external_workorder_id: null, ready_for_wms: true },
+        workorder: {
+          workorder_id: woId,
+          status: "draft",
+          created_at: now,
+          title: `${unit} - ${note.slice(0, 60)}`,
+          priority: severity
+        },
+        asset: {
+          asset_id: `veh-${unit.replace(/\s+/g, "-").toLowerCase()}`,
+          unit_number: unit,
+          vin,
+          make_model_year: null
+        },
+        summary: {
+          subsystem: null,
+          primary_symptom: note,
+          severity,
+          suggested_parts: []
+        },
+        context_memory: {
+          scope: { workorder_id: woId, asset_id: `veh-${unit.replace(/\s+/g, "-").toLowerCase()}` },
+          observations,
+          missing_info: vin ? [] : ["Confirm full VIN"]
+        }
+      };
+    }
+
+    document.getElementById("readbackBtn").addEventListener("click", () => {
+      const p = buildPayload();
+      const msg = `${p.asset.unit_number}, severity ${p.summary.severity}: ${p.summary.primary_symptom}`;
+      payloadPreview.textContent = JSON.stringify(p, null, 2);
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(msg));
+      }
+      statusText.textContent = `Readback: ${msg}`;
+    });
+
+    document.getElementById("sendBtn").addEventListener("click", async () => {
+      const p = buildPayload();
+      payloadPreview.textContent = JSON.stringify(p, null, 2);
+      const url = document.getElementById("endpointUrl").value.trim();
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(p)
+        });
+        const data = await res.json();
+        statusText.textContent = `Sent (${res.status}): ${JSON.stringify(data)}`;
+      } catch (err) {
+        const queue = JSON.parse(localStorage.getItem("wo_offline_queue") || "[]");
+        queue.push({ url, payload: p, queued_at: new Date().toISOString() });
+        localStorage.setItem("wo_offline_queue", JSON.stringify(queue));
+        statusText.textContent = `Offline/Error—queued locally (${queue.length} pending).`;
+      }
+    });
+  </script>
+</body>
+</html>
