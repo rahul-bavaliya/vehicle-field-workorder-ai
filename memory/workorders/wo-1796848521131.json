@@ -1,0 +1,80 @@
+{
+  "workorder_id": "wo-1796848521131",
+  "asset_id": "veh-unknown",
+  "status": "draft",
+  "priority": "high",
+  "title": "John Deere 333G Undercarriage: Track Derailment",
+  "description": "",
+  "created_at": "2026-12-09T20:35:21.131Z",
+  "updated_at": "2026-12-09T20:35:26.940998+00:00",
+  "asset": {
+    "asset_id": "veh-unknown",
+    "unit_number": null,
+    "make": "John Deere",
+    "model": "333G",
+    "serial_number": null,
+    "vin": null,
+    "make_model_year": "John Deere 333G"
+  },
+  "summary": {
+    "subsystem": "undercarriage",
+    "primary_symptom": "Track derailed / de-tracked",
+    "severity": "high",
+    "suggested_parts": [
+      "Inspect track condition",
+      "Clean debris from undercarriage",
+      "Re-tension track"
+    ],
+    "extraction_source": "gemini:gemini-3.5-flash-lite"
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-001.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-002.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-003.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-004",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-004.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [
+    "Machine hours",
+    "Verify if track is damaged or cut"
+  ]
+}

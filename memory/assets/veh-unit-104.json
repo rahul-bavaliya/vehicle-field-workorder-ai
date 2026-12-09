@@ -4,9 +4,101 @@
   "vin": "1FF135PAASF001983",
   "workorder_ids": [
     "wo-20261209-001",
-    "wo-1796844452000"
+    "wo-1796844452000",
+    "wo-llm-test-1",
+    "wo-1796846935017",
+    "wo-1796847047734",
+    "wo-1796847483461"
   ],
   "recent_observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:18:03.461Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Alright, I'm looking at this John Deere 135P excavator. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:18:03.461Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796847483461/obs-002.jpg",
+      "subject": "Unit 104",
+      "observation": "John Deere 135P excavator exterior and tracks covered with mud and debris",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T20:18:42.896868+00:00",
+      "source_type": "text",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "1FF135PAASF001983",
+      "confidence": 0.9,
+      "state": "in_progress",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:18:03.461Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Alright, I'm looking at this John Deere 135P excavator. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:18:03.461Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796847483461/obs-002.jpg",
+      "subject": "Unit 104",
+      "observation": "John Deere 135P excavator exterior and tracks covered with mud and debris",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:10:47.734Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Alright, I'm looking at this John Deere excavator 135P. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:10:47.734Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796847047734/obs-002.jpg",
+      "subject": "Unit 104",
+      "observation": "John Deere 135P excavator parked on dirt with tracks and body heavily covered in mud and debris.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:08:55.017Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Visual inspection capture",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
     {
       "obs_id": "obs-001",
       "observed_at": "2026-12-09T19:27:32.000Z",
@@ -107,5 +199,8 @@
       "supersedes_obs_id": null
     }
   ],
-  "updated_at": "2026-12-09T19:28:25.317751+00:00"
+  "updated_at": "2026-12-09T20:18:42.896906+00:00",
+  "make": "JD",
+  "model": "135P",
+  "serial_number": "1FF135PAASF001983"
 }

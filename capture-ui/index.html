@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vehicle Field Capture & Execution (Day 4)</title>
+  <title>Field Media Capture (Photo, Video, Audio)</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #111; }
     .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
@@ -16,38 +16,32 @@
     button.secondary { background: #4b5563; }
     button.speak { background: #0f766e; }
     button.warn { background: #b45309; }
-    img { max-width: 100%; border-radius: 8px; margin-top: 8px; display: none; }
+    img, video { max-width: 100%; border-radius: 8px; margin-top: 8px; display: none; }
     pre { background: #111827; color: #e5e7eb; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
     .row { display: flex; gap: 8px; margin-top: 8px; }
     .row > button { flex: 1; }
+    .hint { font-size: 12px; color: #4b5563; margin-top: 4px; }
   </style>
 </head>
 <body>
-  <h2>Vehicle Field Capture & Execution</h2>
+  <h2>Field Capture (Photo · Video · Audio)</h2>
 
   <div class="card">
-    <label for="unitId">Unit / Asset ID</label>
-    <input id="unitId" value="Unit 104" />
-
-    <label for="vin">VIN (Optional)</label>
-    <input id="vin" placeholder="e.g., 1FTFW1E84NFA12345" />
-
-    <label for="severity">Severity</label>
-    <select id="severity">
-      <option value="low">low</option>
-      <option value="medium" selected>medium</option>
-      <option value="high">high</option>
-      <option value="critical">critical</option>
-    </select>
-  </div>
-
-  <div class="card">
-    <label for="photoInput">1. Snap Vehicle Photo</label>
+    <label for="photoInput">1. Photo</label>
     <input id="photoInput" type="file" accept="image/*" capture="environment" />
-    <img id="preview" alt="Captured vehicle preview" />
+    <img id="photoPreview" alt="Captured photo preview" />
 
-    <label for="notes">2. Voice / Field Observation</label>
-    <textarea id="notes" rows="3" placeholder="Tap Mic or type what you see/hear..."></textarea>
+    <label for="videoInput">2. Video</label>
+    <input id="videoInput" type="file" accept="video/*" capture="environment" />
+    <video id="videoPreview" controls></video>
+    <div id="videoStatus" class="hint"></div>
+
+    <label for="audioFileInput">3. Audio Clip (Optional)</label>
+    <input id="audioFileInput" type="file" accept="audio/*" />
+    <div id="audioStatus" class="hint"></div>
+
+    <label for="transcriptInput">4. Audio Transcript / Spoken Note</label>
+    <textarea id="transcriptInput" rows="4" placeholder="Speak with Mic or paste/type audio transcript..."></textarea>
     <div class="row">
       <button type="button" class="speak" id="micBtn">🎤 Speak Note</button>
       <button type="button" class="secondary" id="readbackBtn">🔊 Read Back</button>
@@ -55,10 +49,10 @@
   </div>
 
   <div class="card">
-    <label for="endpointUrl">Target Endpoint (Mock WMS or Backend)</label>
+    <label for="endpointUrl">Target Endpoint</label>
     <input id="endpointUrl" value="http://localhost:8000/wms/workorders" />
     <div class="row">
-      <button type="button" id="sendBtn">Send Capture Payload</button>
+      <button type="button" id="sendBtn">Send to LLM & Draft WO</button>
       <button type="button" class="warn" id="retryQueueBtn">🔄 Retry Queued (0)</button>
     </div>
     <p id="statusText"></p>
@@ -66,7 +60,7 @@
   </div>
 
   <div class="card">
-    <h3>3. Execution & Closeout Loop</h3>
+    <h3>Execution & Closeout Loop</h3>
     <label for="execWoId">Workorder ID</label>
     <input id="execWoId" value="wo-20261209-001" />
 
@@ -75,8 +69,8 @@
       <button type="button" class="secondary" id="closeoutBtn">✅ Check Closeout</button>
     </div>
 
-    <label for="liveObsText">Live Field Update</label>
-    <input id="liveObsText" placeholder="e.g., Torqued alternator bracket bolt; ticking stopped" />
+    <label for="liveObsText">Live Field Update (Formatted in ALL CAPS)</label>
+    <input id="liveObsText" placeholder="e.g., Pressure-washed tracks and cleaned cab interior" />
 
     <label for="supersedeId">Supersedes Obs ID (Optional)</label>
     <input id="supersedeId" placeholder="e.g., obs-001" />
@@ -99,9 +93,17 @@
 
   <script>
     let photoDataUrl = null;
+    let videoFrames = [];
+    let audioMeta = null;
+
     const photoInput = document.getElementById("photoInput");
-    const preview = document.getElementById("preview");
-    const notesEl = document.getElementById("notes");
+    const photoPreview = document.getElementById("photoPreview");
+    const videoInput = document.getElementById("videoInput");
+    const videoPreview = document.getElementById("videoPreview");
+    const videoStatus = document.getElementById("videoStatus");
+    const audioFileInput = document.getElementById("audioFileInput");
+    const audioStatus = document.getElementById("audioStatus");
+    const transcriptEl = document.getElementById("transcriptInput");
     const statusText = document.getElementById("statusText");
     const payloadPreview = document.getElementById("payloadPreview");
     const execWoIdEl = document.getElementById("execWoId");
@@ -124,63 +126,146 @@
       const reader = new FileReader();
       reader.onload = () => {
         photoDataUrl = reader.result;
-        preview.src = photoDataUrl;
-        preview.style.display = "block";
+        photoPreview.src = photoDataUrl;
+        photoPreview.style.display = "block";
       };
       reader.readAsDataURL(file);
+    });
+
+    async function extractVideoFrames(file, maxFrames = 4) {
+      return new Promise((resolve) => {
+        const url = URL.createObjectURL(file);
+        const vid = document.createElement("video");
+        vid.src = url;
+        vid.muted = true;
+        vid.playsInline = true;
+
+        const frames = [];
+        vid.addEventListener("loadedmetadata", () => {
+          const duration = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 2;
+          const count = Math.min(maxFrames, Math.max(1, Math.ceil(duration)));
+          const times = Array.from({ length: count }, (_, i) =>
+            Math.min(Math.max(0.1, (duration * (i + 0.5)) / count), Math.max(0.1, duration - 0.1))
+          );
+
+          let idx = 0;
+          const canvas = document.createElement("canvas");
+          const ctx = canvas.getContext("2d");
+
+          function captureNext() {
+            if (idx >= times.length) {
+              URL.revokeObjectURL(url);
+              resolve(frames);
+              return;
+            }
+            vid.currentTime = times[idx];
+          }
+
+          vid.addEventListener("seeked", () => {
+            const maxW = 960;
+            const scale = vid.videoWidth > maxW ? maxW / vid.videoWidth : 1;
+            canvas.width = Math.max(1, Math.round((vid.videoWidth || 640) * scale));
+            canvas.height = Math.max(1, Math.round((vid.videoHeight || 360) * scale));
+            ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+            frames.push({
+              timestampSec: Number(vid.currentTime.toFixed(1)),
+              dataUrl: canvas.toDataURL("image/jpeg", 0.72)
+            });
+            idx += 1;
+            captureNext();
+          });
+
+          vid.addEventListener("error", () => {
+            URL.revokeObjectURL(url);
+            resolve(frames);
+          });
+
+          captureNext();
+        });
+      });
+    }
+
+    videoInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      videoPreview.src = URL.createObjectURL(file);
+      videoPreview.style.display = "block";
+      videoStatus.textContent = "Sampling key frames from video...";
+      videoFrames = await extractVideoFrames(file, 4);
+      videoStatus.textContent = `Video attached (${file.name}) — ${videoFrames.length} key frame(s) sampled for LLM.`;
+    });
+
+    audioFileInput.addEventListener("change", (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      audioMeta = { name: file.name, type: file.type || "audio/*", size: file.size };
+      audioStatus.textContent = `Audio clip selected: ${file.name} (add or speak transcript below for extraction).`;
     });
 
     document.getElementById("micBtn").addEventListener("click", () => {
       const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!SpeechRec) {
-        alert("Speech recognition not supported in this browser; type your note instead.");
+        alert("Speech recognition not supported in this browser; type or paste transcript instead.");
         return;
       }
       const rec = new SpeechRec();
       rec.lang = "en-US";
       rec.onresult = (event) => {
         const transcript = event.results[0][0].transcript;
-        notesEl.value = notesEl.value ? `${notesEl.value} ${transcript}` : transcript;
+        transcriptEl.value = transcriptEl.value ? `${transcriptEl.value} ${transcript}` : transcript;
       };
       rec.start();
     });
 
     function buildPayload() {
       const now = new Date().toISOString();
-      const unit = document.getElementById("unitId").value.trim() || "UNKNOWN-UNIT";
-      const vin = document.getElementById("vin").value.trim() || null;
-      const severity = document.getElementById("severity").value;
-      const note = notesEl.value.trim() || "Visual inspection capture";
+      const transcript = transcriptEl.value.trim();
       const woId = "wo-" + Date.now();
+      const observations = [];
 
-      const observations = [
-        {
+      if (transcript || audioMeta) {
+        observations.push({
           obs_id: "obs-001",
           observed_at: now,
           source_type: "audio",
-          media_uri: null,
-          subject: unit,
-          observation: note,
+          media_uri: audioMeta ? `file://${audioMeta.name}` : null,
+          subject: "PENDING_LLM",
+          observation: transcript || `Audio clip attached: ${audioMeta.name}`,
           confidence: 0.85,
           state: "unverified",
           supersedes_obs_id: null
-        }
-      ];
+        });
+      }
 
       if (photoDataUrl) {
         observations.push({
-          obs_id: "obs-002",
+          obs_id: `obs-${String(observations.length + 1).padStart(3, "0")}`,
           observed_at: now,
           source_type: "image",
-          media_uri: `inline://snapshot/${unit.replace(/\s+/g, "_").toLowerCase()}.jpg`,
-          subject: unit,
-          observation: "Vehicle snapshot attached from Android capture UI",
-          confidence: 0.8,
+          media_uri: "inline://photo_capture.jpg",
+          subject: "PENDING_LLM",
+          observation: "Photo attached for multimodal extraction",
+          confidence: 0.85,
           state: "unverified",
           supersedes_obs_id: null,
           photo_base64: photoDataUrl
         });
       }
+
+      videoFrames.forEach((frame, i) => {
+        observations.push({
+          obs_id: `obs-${String(observations.length + 1).padStart(3, "0")}`,
+          observed_at: now,
+          source_type: "video",
+          media_uri: `inline://video_frame_${frame.timestampSec}s.jpg`,
+          subject: "PENDING_LLM",
+          observation: `Video frame at ${frame.timestampSec}s (#${i + 1})`,
+          confidence: 0.8,
+          state: "unverified",
+          supersedes_obs_id: null,
+          photo_base64: frame.dataUrl
+        });
+      });
 
       return {
         schema_version: "1.0.0",
@@ -189,25 +274,28 @@
           workorder_id: woId,
           status: "draft",
           created_at: now,
-          title: `${unit} - ${note.slice(0, 60)}`,
-          priority: severity
+          title: "",
+          priority: "medium"
         },
         asset: {
-          asset_id: `veh-${unit.replace(/\s+/g, "-").toLowerCase()}`,
-          unit_number: unit,
-          vin,
+          asset_id: null,
+          unit_number: null,
+          make: null,
+          model: null,
+          serial_number: null,
+          vin: null,
           make_model_year: null
         },
         summary: {
           subsystem: null,
-          primary_symptom: note,
-          severity,
+          primary_symptom: transcript,
+          severity: "medium",
           suggested_parts: []
         },
         context_memory: {
-          scope: { workorder_id: woId, asset_id: `veh-${unit.replace(/\s+/g, "-").toLowerCase()}` },
+          scope: { workorder_id: woId, asset_id: null },
           observations,
-          missing_info: vin ? [] : ["Confirm full VIN"]
+          missing_info: []
         }
       };
     }
@@ -219,10 +307,7 @@
 
     document.getElementById("readbackBtn").addEventListener("click", () => {
       const p = buildPayload();
-      const warnPrefix = (p.summary.severity === "high" || p.summary.severity === "critical")
-        ? "Safety alert — high severity issue. "
-        : "";
-      const msg = `${warnPrefix}${p.asset.unit_number}, severity ${p.summary.severity}: ${p.summary.primary_symptom}`;
+      const msg = p.summary.primary_symptom || "Media capture ready for LLM workorder extraction.";
       payloadPreview.textContent = JSON.stringify(p, null, 2);
       if ("speechSynthesis" in window) {
         window.speechSynthesis.speak(new SpeechSynthesisUtterance(msg));
@@ -245,10 +330,19 @@
           throw new Error(`HTTP ${res.status}: ${errText}`);
         }
         const data = await res.json();
-        if (data.workorder_id) {
-          execWoIdEl.value = data.workorder_id;
+        const woId = data["WORKORDER ID"] || data.workorder_id;
+        if (woId) {
+          execWoIdEl.value = woId;
         }
-        statusText.textContent = `Sent (${res.status}): ${JSON.stringify(data)}`;
+        const ordered = {
+          MAKE: data.MAKE ?? null,
+          MODEL: data.MODEL ?? null,
+          "WORKORDER ID": woId ?? null,
+          "WORKORDER TITLE": data["WORKORDER TITLE"] ?? null,
+          ...data
+        };
+        statusText.textContent = `Sent (${res.status}): ${ordered.MAKE || "?"} | ${ordered.MODEL || "?"} | ${ordered["WORKORDER ID"] || "?"} | ${ordered["WORKORDER TITLE"] || ""}`;
+        payloadPreview.textContent = JSON.stringify(ordered, null, 2);
       } catch (err) {
         console.error("Send failed:", err);
         const queue = getQueue();
@@ -294,7 +388,7 @@
       try {
         const res = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/briefing`);
         const data = await res.json();
-        outEl.textContent = JSON.stringify(data, null, 2);
+        outEl.textContent = res.ok ? JSON.stringify(data, null, 2) : `HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`;
       } catch (err) {
         outEl.textContent = `Briefing error: ${err.message}`;
       }
@@ -306,7 +400,7 @@
       try {
         const res = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/closeout`);
         const data = await res.json();
-        outEl.textContent = JSON.stringify(data, null, 2);
+        outEl.textContent = res.ok ? JSON.stringify(data, null, 2) : `HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`;
       } catch (err) {
         outEl.textContent = `Closeout check error: ${err.message}`;
       }
@@ -331,7 +425,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             source_type: "text",
-            subject: document.getElementById("unitId").value.trim() || "vehicle",
+            subject: "field_update",
             observation: text,
             state: nextStatus === "closed" ? "resolved" : "in_progress",
             supersedes_obs_id: supId,
@@ -340,7 +434,7 @@
           })
         });
         const data = await res.json();
-        outEl.textContent = JSON.stringify(data, null, 2);
+        outEl.textContent = res.ok ? JSON.stringify(data, null, 2) : `HTTP ${res.status}: ${JSON.stringify(data, null, 2)}`;
       } catch (err) {
         outEl.textContent = `Update error: ${err.message}`;
       }

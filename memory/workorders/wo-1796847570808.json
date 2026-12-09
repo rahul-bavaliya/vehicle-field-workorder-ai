@@ -1,0 +1,57 @@
+{
+  "workorder_id": "wo-1796847570808",
+  "asset_id": "veh-unit-10009",
+  "status": "draft",
+  "priority": "medium",
+  "title": "Thorough wash and cleaning of tracks and cab for John Deere 135P excavator",
+  "description": "Draft WO for Unit 10009 (JD, 135P, VIN: 1FF135PAASF001983) [Severity: medium]: Alright, I'm looking at this John Deere 135P excavator. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+  "created_at": "2026-12-09T20:19:30.808Z",
+  "updated_at": "2026-12-09T20:19:39.670918+00:00",
+  "asset": {
+    "asset_id": "veh-unit-10009",
+    "unit_number": "Unit 10009",
+    "make": "JD",
+    "model": "135P",
+    "serial_number": "1FF135PAASF001983",
+    "vin": "1FF135PAASF001983",
+    "make_model_year": "JD 135P"
+  },
+  "summary": {
+    "subsystem": "exterior_and_undercarriage",
+    "primary_symptom": "Alright, I'm looking at this John Deere 135P excavator. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+    "severity": "medium",
+    "suggested_parts": [
+      "Pressure washer service",
+      "Cab interior detailing supplies"
+    ],
+    "extraction_source": "gemini:gemini-3.5-flash-lite"
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:19:30.808Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 10009",
+      "observation": "Alright, I'm looking at this John Deere 135P excavator. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:19:30.808Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796847570808/obs-002.jpg",
+      "subject": "Unit 10009",
+      "observation": "John Deere 135P excavator exterior showing mud and debris buildup on the tracks, body panels, and near the cab.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [
+    "Confirm serial_number",
+    "Condition of cab interior components"
+  ]
+}
