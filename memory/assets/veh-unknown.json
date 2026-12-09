@@ -1,0 +1,81 @@
+{
+  "asset_id": "veh-unknown",
+  "unit_number": null,
+  "make": "John Deere",
+  "model": "333G",
+  "serial_number": null,
+  "vin": null,
+  "workorder_ids": [
+    "wo-1796848149027",
+    "wo-1796848521131"
+  ],
+  "recent_observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-001.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-002.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-003.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-004",
+      "observed_at": "2026-12-09T20:35:21.131Z",
+      "source_type": "video",
+      "media_uri": "data/wo-1796848521131/obs-004.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: TRACK HAS DE-TRACKED FROM THE SPROCKET AND IDLERS. | CAUSE: DEBRIS OR LOOSE TRACK TENSION CAUSED TRACK TO DERAIL FROM SPROCKET. | CORRECTION: INSPECT TRACK AND UNDERCARRIAGE, REMOVE DEBRIS, AND RE-TENSION OR RE-TRACK.",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T20:29:41.784935+00:00",
+      "source_type": "text",
+      "media_uri": null,
+      "subject": "FIELD_UPDATE",
+      "observation": "COMPLAINT: GENERAL INSPECTION REQUESTED FOR EXCAVATOR ON SITE. | CAUSE: WASH AND CLEAN CAB | CORRECTION: WASH AND CLEAN CAB",
+      "confidence": 0.9,
+      "state": "in_progress",
+      "supersedes_obs_id": "obs-001"
+    },
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:29:09.027Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796848149027/obs-001.jpg",
+      "subject": "VEH-UNKNOWN",
+      "observation": "COMPLAINT: GENERAL INSPECTION REQUESTED FOR EXCAVATOR ON SITE. | CAUSE: UNIT OPERATING IN MUDDY JOB SITE CONDITIONS. | CORRECTION: PERFORM VISUAL INSPECTION AND CHECK FLUIDS.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "updated_at": "2026-12-09T20:35:26.940998+00:00"
+}

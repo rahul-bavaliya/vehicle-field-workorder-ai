@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from extractor import extract_workorder_enrichment
+from extractor import extract_workorder_enrichment, format_all_caps_observation
 from memory.store import ContextMemoryStore
 
 app = FastAPI(title="WMS Mock Receiver & Context Memory")
@@ -33,7 +33,7 @@ DATA_URL_RE = re.compile(r"^data:image/(?P<ext>[a-zA-Z0-9+.-]+);base64,(?P<b64>.
 class LiveObservationUpdate(BaseModel):
     obs_id: str | None = None
     source_type: str = Field(default="text", pattern="^(audio|image|text|fused)$")
-    subject: str
+    subject: str | None = None
     observation: str
     confidence: float = Field(default=0.9, ge=0.0, le=1.0)
     state: str = Field(default="in_progress", pattern="^(unverified|in_progress|resolved|superseded)$")
@@ -117,18 +117,25 @@ async def receive_workorder(request: Request):
     payload = extract_workorder_enrichment(payload)
     saved_images = save_observation_images(payload)
     wo_memory = store.ingest_payload(payload)
+    asset_info = wo_memory.get("asset") or {}
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_file = OUT_DIR / f"wms_{stamp}.json"
     out_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     return {
+        "MAKE": asset_info.get("make"),
+        "MODEL": asset_info.get("model"),
+        "WORKORDER ID": wo_memory.get("workorder_id"),
+        "WORKORDER TITLE": wo_memory.get("title"),
         "status": "accepted_by_mock_wms",
+        "workorder_status": wo_memory.get("status"),
         "saved_to": str(out_file),
         "saved_images": saved_images,
-        "workorder_id": wo_memory.get("workorder_id"),
         "asset_id": wo_memory.get("asset_id"),
+        "asset": asset_info,
         "summary": wo_memory.get("summary"),
+        "observations": wo_memory.get("observations", []),
         "observation_count": len(wo_memory.get("observations", [])),
     }
 
@@ -149,13 +156,25 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
 
     now = datetime.now(timezone.utc).isoformat()
     next_num = len(wo.get("observations", [])) + 1
+    existing_obs = wo.get("observations", [])
+    prior_caps = existing_obs[-1]["observation"] if existing_obs else ""
+    prior_complaint = None
+    if "COMPLAINT:" in prior_caps:
+        prior_complaint = prior_caps.split("COMPLAINT:", 1)[1].split("|", 1)[0].strip()
+
+    formatted_obs = format_all_caps_observation(
+        complaint=prior_complaint or wo.get("summary", {}).get("primary_symptom"),
+        cause=update.observation if update.state != "resolved" else prior_caps.split("CAUSE:", 1)[1].split("|", 1)[0].strip() if "CAUSE:" in prior_caps else None,
+        correction=update.observation if update.state == "resolved" or "CAUSE:" in prior_caps else update.observation,
+    )
+
     new_obs = {
         "obs_id": update.obs_id or f"obs-{next_num:03d}",
         "observed_at": now,
         "source_type": update.source_type,
         "media_uri": update.media_uri,
-        "subject": update.subject,
-        "observation": update.observation,
+        "subject": (update.subject or wo.get("asset", {}).get("unit_number") or wo["asset_id"]).upper(),
+        "observation": formatted_obs,
         "confidence": update.confidence,
         "state": update.state,
         "supersedes_obs_id": update.supersedes_obs_id,
@@ -166,7 +185,7 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
             "workorder_id": wo["workorder_id"],
             "status": update.workorder_status or wo.get("status", "in_progress"),
             "priority": wo.get("priority", "medium"),
-            "title": wo.get("title", workorder_id),
+            "title": wo.get("title", workorder_id)[:200],
         },
         "asset": wo.get("asset", {"asset_id": wo["asset_id"]}),
         "summary": wo.get("summary", {}),

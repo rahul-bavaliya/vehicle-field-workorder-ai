@@ -1,0 +1,53 @@
+{
+  "workorder_id": "wo-1796846935017",
+  "asset_id": "veh-unit-104",
+  "status": "draft",
+  "priority": "medium",
+  "title": "Unit 104 - Visual inspection capture",
+  "description": "Draft WO for Unit 104 [Severity: medium]: Visual inspection capture",
+  "created_at": "2026-12-09T20:08:55.017Z",
+  "updated_at": "2026-12-09T20:09:01.859784+00:00",
+  "asset": {
+    "asset_id": "veh-unit-104",
+    "unit_number": "Unit 104",
+    "make": null,
+    "model": null,
+    "serial_number": null,
+    "vin": "1FF135PAASF001983",
+    "make_model_year": null
+  },
+  "summary": {
+    "subsystem": "general_inspection",
+    "primary_symptom": "Visual inspection capture",
+    "severity": "medium",
+    "suggested_parts": [
+      "general vehicle inspection",
+      "fluid level check"
+    ],
+    "extraction_source": "gemini:gemini-3.5-flash-lite"
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T20:08:55.017Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 104",
+      "observation": "Visual inspection capture",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": [
+    "Confirm make",
+    "Confirm model",
+    "Confirm serial_number",
+    "Confirm full VIN",
+    "equipment make",
+    "equipment model",
+    "equipment serial number",
+    "specific subsystem or component description",
+    "Confirm make, model, serial_number"
+  ]
+}
