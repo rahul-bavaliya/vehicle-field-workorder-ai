@@ -1,0 +1,63 @@
+{
+  "workorder_id": "wo-20261209-001",
+  "asset_id": "veh-unit-104",
+  "status": "in_progress",
+  "priority": "high",
+  "title": "Unit 104 - Cooling / Belt Area Ticking & Fluid Seepage",
+  "created_at": "2026-12-09T11:15:00-06:00",
+  "updated_at": "2026-12-09T17:58:24.890708+00:00",
+  "asset": {
+    "asset_id": "veh-unit-104",
+    "unit_number": "104",
+    "vin": "1FTFW1E84NFA12345",
+    "make_model_year": "2022 Ford F-150"
+  },
+  "summary": {
+    "subsystem": "cooling_and_accessory_drive",
+    "primary_symptom": "Ticking sound near belt/water pump area with minor fluid seepage",
+    "severity": "high",
+    "suggested_parts": [
+      "water pump assembly",
+      "serpentine belt / tensioner inspection"
+    ]
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T11:12:10-06:00",
+      "source_type": "audio",
+      "media_uri": "media://veh-unit-104/wo-20261209-001/audio_001.m4a",
+      "subject": "water_pump_area",
+      "observation": "Technician reported rhythmic ticking noise and slight fluid seepage near water pump",
+      "confidence": 0.9,
+      "state": "superseded",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T11:12:25-06:00",
+      "source_type": "image",
+      "media_uri": "media://veh-unit-104/wo-20261209-001/img_001.jpg",
+      "subject": "front_engine_bay",
+      "observation": "Snapshot captured showing damp residue below pulley/pump housing; VIN tag partially visible",
+      "confidence": 0.82,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-003",
+      "observed_at": "2026-12-09T17:58:24.890678+00:00",
+      "source_type": "text",
+      "media_uri": null,
+      "subject": "water_pump_area",
+      "observation": "Closer inspection shows ticking came from loose alternator bracket bolt, not water pump bearing",
+      "confidence": 0.9,
+      "state": "in_progress",
+      "supersedes_obs_id": "obs-001"
+    }
+  ],
+  "missing_info": [
+    "Confirm exact coolant vs. oil fluid color/odor",
+    "Capture clear close-up of full VIN plate"
+  ]
+}

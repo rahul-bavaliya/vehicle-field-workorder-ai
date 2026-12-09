@@ -3,10 +3,14 @@ import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
-app = FastAPI(title="WMS Mock Receiver")
+from memory.store import ContextMemoryStore
+
+app = FastAPI(title="WMS Mock Receiver & Context Memory")
 
 app.add_middleware(
     CORSMiddleware,
@@ -21,10 +25,24 @@ DATA_DIR = Path("data")
 OUT_DIR.mkdir(exist_ok=True)
 DATA_DIR.mkdir(exist_ok=True)
 
+store = ContextMemoryStore(base_dir=Path("memory"))
 DATA_URL_RE = re.compile(r"^data:image/(?P<ext>[a-zA-Z0-9+.-]+);base64,(?P<b64>.+)$", re.DOTALL)
 
 
-def save_observation_images(payload: dict) -> list[str]:
+class LiveObservationUpdate(BaseModel):
+    obs_id: str | None = None
+    source_type: str = Field(default="text", pattern="^(audio|image|text|fused)$")
+    subject: str
+    observation: str
+    confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+    state: str = Field(default="in_progress", pattern="^(unverified|in_progress|resolved|superseded)$")
+    supersedes_obs_id: str | None = None
+    media_uri: str | None = None
+    workorder_status: str | None = None
+    resolve_missing_info: list[str] = Field(default_factory=list)
+
+
+def save_observation_images(payload: dict[str, Any]) -> list[str]:
     saved_paths: list[str] = []
     wo_id = payload.get("workorder", {}).get("workorder_id") or "unknown_wo"
     observations = payload.get("context_memory", {}).get("observations", [])
@@ -53,7 +71,7 @@ def save_observation_images(payload: dict) -> list[str]:
         img_path.write_bytes(img_bytes)
 
         obs["media_uri"] = str(img_path)
-        obs.pop("photo_base64", None)  # keep JSON lean once image file is saved
+        obs.pop("photo_base64", None)
         saved_paths.append(str(img_path))
 
     return saved_paths
@@ -61,7 +79,15 @@ def save_observation_images(payload: dict) -> list[str]:
 
 @app.get("/")
 async def root():
-    return {"status": "ok", "endpoint": "/wms/workorders"}
+    return {
+        "status": "ok",
+        "endpoints": [
+            "POST /wms/workorders",
+            "GET /memory/workorders/{workorder_id}/briefing",
+            "POST /memory/workorders/{workorder_id}/observations",
+            "GET /memory/assets/{asset_id}",
+        ],
+    }
 
 
 @app.post("/wms/workorders")
@@ -76,6 +102,7 @@ async def receive_workorder(request: Request):
         raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
 
     saved_images = save_observation_images(payload)
+    wo_memory = store.ingest_payload(payload)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_file = OUT_DIR / f"wms_{stamp}.json"
@@ -85,5 +112,68 @@ async def receive_workorder(request: Request):
         "status": "accepted_by_mock_wms",
         "saved_to": str(out_file),
         "saved_images": saved_images,
-        "workorder_id": payload.get("workorder", {}).get("workorder_id"),
+        "workorder_id": wo_memory.get("workorder_id"),
+        "asset_id": wo_memory.get("asset_id"),
+        "observation_count": len(wo_memory.get("observations", [])),
     }
+
+
+@app.get("/memory/workorders/{workorder_id}/briefing")
+async def get_briefing(workorder_id: str):
+    briefing = store.build_pre_job_briefing(workorder_id)
+    if not briefing:
+        raise HTTPException(status_code=404, detail=f"No context memory found for workorder {workorder_id}")
+    return briefing
+
+
+@app.post("/memory/workorders/{workorder_id}/observations")
+async def append_observation(workorder_id: str, update: LiveObservationUpdate):
+    wo = store.get_workorder_memory(workorder_id)
+    if not wo:
+        raise HTTPException(status_code=404, detail=f"Workorder {workorder_id} not found in memory")
+
+    now = datetime.now(timezone.utc).isoformat()
+    next_num = len(wo.get("observations", [])) + 1
+    new_obs = {
+        "obs_id": update.obs_id or f"obs-{next_num:03d}",
+        "observed_at": now,
+        "source_type": update.source_type,
+        "media_uri": update.media_uri,
+        "subject": update.subject,
+        "observation": update.observation,
+        "confidence": update.confidence,
+        "state": update.state,
+        "supersedes_obs_id": update.supersedes_obs_id,
+    }
+
+    synthetic_payload = {
+        "workorder": {
+            "workorder_id": wo["workorder_id"],
+            "status": update.workorder_status or wo.get("status", "in_progress"),
+            "priority": wo.get("priority", "medium"),
+            "title": wo.get("title", workorder_id),
+        },
+        "asset": wo.get("asset", {"asset_id": wo["asset_id"]}),
+        "summary": wo.get("summary", {}),
+        "context_memory": {
+            "observations": [new_obs],
+            "missing_info": [
+                m for m in wo.get("missing_info", []) if m not in set(update.resolve_missing_info)
+            ],
+        },
+    }
+
+    # Replace missing_info cleanly if items were resolved
+    updated = store.ingest_payload(synthetic_payload)
+    if update.resolve_missing_info:
+        updated["missing_info"] = [
+            m for m in updated.get("missing_info", []) if m not in set(update.resolve_missing_info)
+        ]
+        store._wo_path(workorder_id).write_text(json.dumps(updated, indent=2), encoding="utf-8")
+
+    return {"status": "updated", "workorder_memory": updated}
+
+
+@app.get("/memory/assets/{asset_id}")
+async def get_asset(asset_id: str):
+    return store.get_asset_memory(asset_id)
