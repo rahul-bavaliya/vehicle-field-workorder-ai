@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from extractor import extract_workorder_enrichment
 from memory.store import ContextMemoryStore
 
 app = FastAPI(title="WMS Mock Receiver & Context Memory")
@@ -40,14 +41,22 @@ class LiveObservationUpdate(BaseModel):
     media_uri: str | None = None
     workorder_status: str | None = None
     resolve_missing_info: list[str] = Field(default_factory=list)
+    force_close: bool = False
 
 
 def save_observation_images(payload: dict[str, Any]) -> list[str]:
     saved_paths: list[str] = []
-    wo_id = payload.get("workorder", {}).get("workorder_id") or "unknown_wo"
-    observations = payload.get("context_memory", {}).get("observations", [])
+    wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
+    ctx_meta = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
+    wo_id = wo_meta.get("workorder_id") or "unknown_wo"
+    observations = ctx_meta.get("observations", [])
+
+    if not isinstance(observations, list):
+        return saved_paths
 
     for idx, obs in enumerate(observations, start=1):
+        if not isinstance(obs, dict):
+            continue
         raw_b64 = obs.get("photo_base64")
         if not raw_b64 or not isinstance(raw_b64, str):
             continue
@@ -85,6 +94,7 @@ async def root():
             "POST /wms/workorders",
             "GET /memory/workorders/{workorder_id}/briefing",
             "POST /memory/workorders/{workorder_id}/observations",
+            "GET /memory/workorders/{workorder_id}/closeout",
             "GET /memory/assets/{asset_id}",
         ],
     }
@@ -101,6 +111,10 @@ async def receive_workorder(request: Request):
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
 
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload root must be a JSON object")
+
+    payload = extract_workorder_enrichment(payload)
     saved_images = save_observation_images(payload)
     wo_memory = store.ingest_payload(payload)
 
@@ -114,6 +128,7 @@ async def receive_workorder(request: Request):
         "saved_images": saved_images,
         "workorder_id": wo_memory.get("workorder_id"),
         "asset_id": wo_memory.get("asset_id"),
+        "summary": wo_memory.get("summary"),
         "observation_count": len(wo_memory.get("observations", [])),
     }
 
@@ -163,7 +178,6 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
         },
     }
 
-    # Replace missing_info cleanly if items were resolved
     updated = store.ingest_payload(synthetic_payload)
     if update.resolve_missing_info:
         updated["missing_info"] = [
@@ -171,7 +185,28 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
         ]
         store._wo_path(workorder_id).write_text(json.dumps(updated, indent=2), encoding="utf-8")
 
+    if update.workorder_status == "closed":
+        report = store.build_closeout_report(workorder_id)
+        if report and not report["ready_to_close"] and not update.force_close:
+            updated["status"] = "pending_review"
+            store._wo_path(workorder_id).write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Closeout blocked: resolve open observations and missing_info first, or set force_close=true.",
+                    "closeout_report": report,
+                },
+            )
+
     return {"status": "updated", "workorder_memory": updated}
+
+
+@app.get("/memory/workorders/{workorder_id}/closeout")
+async def get_closeout(workorder_id: str):
+    report = store.build_closeout_report(workorder_id)
+    if not report:
+        raise HTTPException(status_code=404, detail=f"No context memory found for workorder {workorder_id}")
+    return report
 
 
 @app.get("/memory/assets/{asset_id}")

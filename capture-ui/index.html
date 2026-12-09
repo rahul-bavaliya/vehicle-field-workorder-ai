@@ -3,19 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vehicle Field Capture & Execution (Day 3)</title>
+  <title>Vehicle Field Capture & Execution (Day 4)</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #111; }
     .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
     h2, h3 { margin: 0 0 8px; }
     label { display: block; font-size: 13px; font-weight: 600; margin-top: 8px; }
     input, select, textarea, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 15px; }
+    input[type="checkbox"] { width: auto; margin-right: 6px; }
+    .inline-check { display: flex; align-items: center; font-weight: 500; margin-top: 8px; }
     button { background: #1a56db; color: #fff; border: none; font-weight: 600; cursor: pointer; }
     button.secondary { background: #4b5563; }
     button.speak { background: #0f766e; }
+    button.warn { background: #b45309; }
     img { max-width: 100%; border-radius: 8px; margin-top: 8px; display: none; }
     pre { background: #111827; color: #e5e7eb; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
-    .row { display: flex; gap: 8px; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
     .row > button { flex: 1; }
   </style>
 </head>
@@ -54,18 +57,22 @@
   <div class="card">
     <label for="endpointUrl">Target Endpoint (Mock WMS or Backend)</label>
     <input id="endpointUrl" value="http://localhost:8000/wms/workorders" />
-    <button type="button" id="sendBtn" style="margin-top:12px;">Send Capture Payload</button>
+    <div class="row">
+      <button type="button" id="sendBtn">Send Capture Payload</button>
+      <button type="button" class="warn" id="retryQueueBtn">🔄 Retry Queued (0)</button>
+    </div>
     <p id="statusText"></p>
     <pre id="payloadPreview"></pre>
   </div>
 
   <div class="card">
-    <h3>3. Execution Loop (Briefing & Live Update)</h3>
+    <h3>3. Execution & Closeout Loop</h3>
     <label for="execWoId">Workorder ID</label>
     <input id="execWoId" value="wo-20261209-001" />
 
-    <div class="row" style="margin-top:8px;">
+    <div class="row">
       <button type="button" class="secondary" id="briefingBtn">📋 Get Briefing</button>
+      <button type="button" class="secondary" id="closeoutBtn">✅ Check Closeout</button>
     </div>
 
     <label for="liveObsText">Live Field Update</label>
@@ -81,6 +88,11 @@
       <option value="closed">closed</option>
     </select>
 
+    <label class="inline-check">
+      <input type="checkbox" id="forceCloseChk" />
+      Force close even if open observations / missing info remain
+    </label>
+
     <button type="button" class="speak" id="liveUpdateBtn" style="margin-top:10px;">➕ Append Live Update</button>
     <pre id="execOutput"></pre>
   </div>
@@ -93,6 +105,18 @@
     const statusText = document.getElementById("statusText");
     const payloadPreview = document.getElementById("payloadPreview");
     const execWoIdEl = document.getElementById("execWoId");
+    const retryQueueBtn = document.getElementById("retryQueueBtn");
+
+    function getQueue() {
+      return JSON.parse(localStorage.getItem("wo_offline_queue") || "[]");
+    }
+
+    function saveQueue(queue) {
+      localStorage.setItem("wo_offline_queue", JSON.stringify(queue));
+      retryQueueBtn.textContent = `🔄 Retry Queued (${queue.length})`;
+    }
+
+    saveQueue(getQueue());
 
     photoInput.addEventListener("change", (e) => {
       const file = e.target.files?.[0];
@@ -195,7 +219,10 @@
 
     document.getElementById("readbackBtn").addEventListener("click", () => {
       const p = buildPayload();
-      const msg = `${p.asset.unit_number}, severity ${p.summary.severity}: ${p.summary.primary_symptom}`;
+      const warnPrefix = (p.summary.severity === "high" || p.summary.severity === "critical")
+        ? "Safety alert — high severity issue. "
+        : "";
+      const msg = `${warnPrefix}${p.asset.unit_number}, severity ${p.summary.severity}: ${p.summary.primary_symptom}`;
       payloadPreview.textContent = JSON.stringify(p, null, 2);
       if ("speechSynthesis" in window) {
         window.speechSynthesis.speak(new SpeechSynthesisUtterance(msg));
@@ -224,11 +251,41 @@
         statusText.textContent = `Sent (${res.status}): ${JSON.stringify(data)}`;
       } catch (err) {
         console.error("Send failed:", err);
-        const queue = JSON.parse(localStorage.getItem("wo_offline_queue") || "[]");
+        const queue = getQueue();
         queue.push({ url, payload: p, queued_at: new Date().toISOString() });
-        localStorage.setItem("wo_offline_queue", JSON.stringify(queue));
+        saveQueue(queue);
         statusText.textContent = `Send failed (${err.message}) — queued locally (${queue.length} pending).`;
       }
+    });
+
+    retryQueueBtn.addEventListener("click", async () => {
+      const queue = getQueue();
+      if (queue.length === 0) {
+        statusText.textContent = "Offline queue is empty.";
+        return;
+      }
+
+      const fallbackUrl = document.getElementById("endpointUrl").value.trim();
+      const remaining = [];
+      let sentCount = 0;
+
+      for (const item of queue) {
+        const targetUrl = fallbackUrl || item.url;
+        try {
+          const res = await fetch(targetUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(item.payload)
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          sentCount += 1;
+        } catch (err) {
+          remaining.push(item);
+        }
+      }
+
+      saveQueue(remaining);
+      statusText.textContent = `Queue flush complete: ${sentCount} sent, ${remaining.length} still pending.`;
     });
 
     document.getElementById("briefingBtn").addEventListener("click", async () => {
@@ -243,13 +300,30 @@
       }
     });
 
+    document.getElementById("closeoutBtn").addEventListener("click", async () => {
+      const woId = execWoIdEl.value.trim();
+      const outEl = document.getElementById("execOutput");
+      try {
+        const res = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/closeout`);
+        const data = await res.json();
+        outEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        outEl.textContent = `Closeout check error: ${err.message}`;
+      }
+    });
+
     document.getElementById("liveUpdateBtn").addEventListener("click", async () => {
       const woId = execWoIdEl.value.trim();
       const text = document.getElementById("liveObsText").value.trim();
       const supId = document.getElementById("supersedeId").value.trim() || null;
       const nextStatus = document.getElementById("liveStatus").value;
+      const forceClose = document.getElementById("forceCloseChk").checked;
       const outEl = document.getElementById("execOutput");
       if (!text) return;
+
+      if (nextStatus === "closed" && !confirm(`Confirm closing workorder ${woId}?`)) {
+        return;
+      }
 
       try {
         const res = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/observations`, {
@@ -261,7 +335,8 @@
             observation: text,
             state: nextStatus === "closed" ? "resolved" : "in_progress",
             supersedes_obs_id: supId,
-            workorder_status: nextStatus
+            workorder_status: nextStatus,
+            force_close: forceClose
           })
         });
         const data = await res.json();

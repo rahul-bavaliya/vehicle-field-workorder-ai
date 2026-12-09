@@ -1,0 +1,46 @@
+{
+  "workorder_id": "wo-1796844416412",
+  "asset_id": "veh-unit-109",
+  "status": "draft",
+  "priority": "medium",
+  "title": "Unit 109 - Alright, I'm looking at this 135P. Serial number is 1FF135PA",
+  "created_at": "2026-12-09T19:26:56.412Z",
+  "updated_at": "2026-12-09T19:26:57.427900+00:00",
+  "asset": {
+    "asset_id": "veh-unit-109",
+    "unit_number": "Unit 109",
+    "vin": "1FF135PAASF001983",
+    "make_model_year": null
+  },
+  "summary": {
+    "subsystem": null,
+    "primary_symptom": "Alright, I'm looking at this 135P. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+    "severity": "medium",
+    "suggested_parts": []
+  },
+  "observations": [
+    {
+      "obs_id": "obs-001",
+      "observed_at": "2026-12-09T19:26:56.412Z",
+      "source_type": "audio",
+      "media_uri": null,
+      "subject": "Unit 109",
+      "observation": "Alright, I'm looking at this 135P. Serial number is 1FF135PAASF001983.\n\nFirst thing I'm noticing is that the tracks are heavily covered with mud and debris. They're going to need a thorough wash to get all that mud and buildup removed.\n\nI haven't inspected the cab yet, so I'll need to check that as well. The cab will likely need cleaning to make sure everything is in good condition and presentable.\n\nThe goal here is to get the machine thoroughly cleaned, including the tracks and cab, and make sure it's looking good and ready for the next customer.",
+      "confidence": 0.85,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    },
+    {
+      "obs_id": "obs-002",
+      "observed_at": "2026-12-09T19:26:56.412Z",
+      "source_type": "image",
+      "media_uri": "data/wo-1796844416412/obs-002.jpg",
+      "subject": "Unit 109",
+      "observation": "Vehicle snapshot attached from Android capture UI",
+      "confidence": 0.8,
+      "state": "unverified",
+      "supersedes_obs_id": null
+    }
+  ],
+  "missing_info": []
+}
