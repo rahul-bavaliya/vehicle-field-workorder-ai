@@ -3,10 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Vehicle Field Capture (Day 2)</title>
+  <title>Vehicle Field Capture & Execution (Day 3)</title>
   <style>
     body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #111; }
     .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    h2, h3 { margin: 0 0 8px; }
     label { display: block; font-size: 13px; font-weight: 600; margin-top: 8px; }
     input, select, textarea, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 15px; }
     button { background: #1a56db; color: #fff; border: none; font-weight: 600; cursor: pointer; }
@@ -19,7 +20,7 @@
   </style>
 </head>
 <body>
-  <h2>Vehicle Field Capture (Day 2)</h2>
+  <h2>Vehicle Field Capture & Execution</h2>
 
   <div class="card">
     <label for="unitId">Unit / Asset ID</label>
@@ -52,10 +53,36 @@
 
   <div class="card">
     <label for="endpointUrl">Target Endpoint (Mock WMS or Backend)</label>
-    <input id="endpointUrl" value="https://curly-train-vrjqr747w7wcxg75-8000.app.github.dev/wms/workorders" />
+    <input id="endpointUrl" value="http://localhost:8000/wms/workorders" />
     <button type="button" id="sendBtn" style="margin-top:12px;">Send Capture Payload</button>
     <p id="statusText"></p>
     <pre id="payloadPreview"></pre>
+  </div>
+
+  <div class="card">
+    <h3>3. Execution Loop (Briefing & Live Update)</h3>
+    <label for="execWoId">Workorder ID</label>
+    <input id="execWoId" value="wo-20261209-001" />
+
+    <div class="row" style="margin-top:8px;">
+      <button type="button" class="secondary" id="briefingBtn">📋 Get Briefing</button>
+    </div>
+
+    <label for="liveObsText">Live Field Update</label>
+    <input id="liveObsText" placeholder="e.g., Torqued alternator bracket bolt; ticking stopped" />
+
+    <label for="supersedeId">Supersedes Obs ID (Optional)</label>
+    <input id="supersedeId" placeholder="e.g., obs-001" />
+
+    <label for="liveStatus">Workorder Status</label>
+    <select id="liveStatus">
+      <option value="in_progress" selected>in_progress</option>
+      <option value="pending_review">pending_review</option>
+      <option value="closed">closed</option>
+    </select>
+
+    <button type="button" class="speak" id="liveUpdateBtn" style="margin-top:10px;">➕ Append Live Update</button>
+    <pre id="execOutput"></pre>
   </div>
 
   <script>
@@ -65,6 +92,7 @@
     const notesEl = document.getElementById("notes");
     const statusText = document.getElementById("statusText");
     const payloadPreview = document.getElementById("payloadPreview");
+    const execWoIdEl = document.getElementById("execWoId");
 
     photoInput.addEventListener("change", (e) => {
       const file = e.target.files?.[0];
@@ -160,6 +188,11 @@
       };
     }
 
+    function baseServerUrl() {
+      const endpoint = document.getElementById("endpointUrl").value.trim();
+      return endpoint.replace(/\/wms\/workorders\/?$/, "");
+    }
+
     document.getElementById("readbackBtn").addEventListener("click", () => {
       const p = buildPayload();
       const msg = `${p.asset.unit_number}, severity ${p.summary.severity}: ${p.summary.primary_symptom}`;
@@ -180,13 +213,61 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(p)
         });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`HTTP ${res.status}: ${errText}`);
+        }
         const data = await res.json();
+        if (data.workorder_id) {
+          execWoIdEl.value = data.workorder_id;
+        }
         statusText.textContent = `Sent (${res.status}): ${JSON.stringify(data)}`;
       } catch (err) {
+        console.error("Send failed:", err);
         const queue = JSON.parse(localStorage.getItem("wo_offline_queue") || "[]");
         queue.push({ url, payload: p, queued_at: new Date().toISOString() });
         localStorage.setItem("wo_offline_queue", JSON.stringify(queue));
-        statusText.textContent = `Offline/Error—queued locally (${queue.length} pending).`;
+        statusText.textContent = `Send failed (${err.message}) — queued locally (${queue.length} pending).`;
+      }
+    });
+
+    document.getElementById("briefingBtn").addEventListener("click", async () => {
+      const woId = execWoIdEl.value.trim();
+      const outEl = document.getElementById("execOutput");
+      try {
+        const res = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/briefing`);
+        const data = await res.json();
+        outEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        outEl.textContent = `Briefing error: ${err.message}`;
+      }
+    });
+
+    document.getElementById("liveUpdateBtn").addEventListener("click", async () => {
+      const woId = execWoIdEl.value.trim();
+      const text = document.getElementById("liveObsText").value.trim();
+      const supId = document.getElementById("supersedeId").value.trim() || null;
+      const nextStatus = document.getElementById("liveStatus").value;
+      const outEl = document.getElementById("execOutput");
+      if (!text) return;
+
+      try {
+        const res = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/observations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            source_type: "text",
+            subject: document.getElementById("unitId").value.trim() || "vehicle",
+            observation: text,
+            state: nextStatus === "closed" ? "resolved" : "in_progress",
+            supersedes_obs_id: supId,
+            workorder_status: nextStatus
+          })
+        });
+        const data = await res.json();
+        outEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        outEl.textContent = `Update error: ${err.message}`;
       }
     });
   </script>
