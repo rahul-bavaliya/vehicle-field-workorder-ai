@@ -79,6 +79,9 @@ def test_finished_session_rejects_more_chunks_and_second_finish(client):
     ({"frame": "data:text/html;base64,PGh0bWw+"}, "frame must be image/"),
     ({"frame": "data:image/jpeg;base64,@@@"}, "not valid base64"),
     ({"audio": "data:audio/wav;base64," + base64.b64encode(b"not a wav").decode()}, "WAV"),
+    # No data: prefix: the bytes themselves must still be an image / a usable WAV.
+    ({"frame": base64.b64encode(b"MZ\x90\x00 not an image").decode()}, "JPEG, PNG or WebP"),
+    ({"audio": wav_data_url(0.1, rate=4000)}, "unsupported WAV format"),
 ])
 def test_bad_chunks_are_rejected(client, chunk, message):
     sid = start(client)["session_id"]
@@ -153,3 +156,16 @@ def test_live_page_script_parses():
     html = (Path(__file__).resolve().parent.parent / "capture-ui" / "live.html").read_text()
     script = html.split("<script>", 1)[1].split("</script>", 1)[0]
     subprocess.run([node, "--check", "-"], input=script, text=True, check=True, capture_output=True)
+
+
+def test_png_frame_is_stored_and_sent_as_png(client, tmp_path):
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()  # bare base64, no prefix
+    sid = start(client)["session_id"]
+    assert send(client, sid, 1, frame=png, speech_text="inspect the machine").status_code == 200
+    assert (tmp_path / "data" / "live" / sid / "frames" / "000001.png").is_file()
+    from app.services.live import LiveSessionService
+    service = client.app.state.live
+    assert isinstance(service, LiveSessionService)
+    session = service._load(sid)
+    media, _ = service._media_for_ai(service._dir(sid), session["chunks"])
+    assert [m["mime_type"] for m in media] == ["image/png"]

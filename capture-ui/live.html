@@ -293,6 +293,10 @@
           } catch (err) {
             if (err.status === 422) {
               console.warn("Chunk rejected, skipping:", err.message);
+            } else if (err.status === 404 || err.status === 409) {
+              // The session is gone or already finished: these chunks can no longer be added.
+              $("recState").textContent = `⚠ ${err.message}`;
+              break;
             } else {
               $("recState").textContent = `⚠ Network problem, will retry (${err.message})`;
               break;

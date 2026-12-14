@@ -78,7 +78,26 @@ def _decode(data_url: str, allowed_prefix: str, max_bytes: int, what: str) -> tu
 
 def _read_wav(raw: bytes) -> tuple[tuple[int, int, int], bytes]:
     with wave.open(io.BytesIO(raw), "rb") as wav:
-        return (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), wav.readframes(wav.getnframes())
+        fmt = (wav.getnchannels(), wav.getsampwidth(), wav.getframerate())
+        if not (1 <= fmt[0] <= 2 and fmt[1] in (1, 2, 3, 4) and 8000 <= fmt[2] <= 96000):
+            raise wave.Error(f"unsupported WAV format {fmt}")
+        return fmt, wav.readframes(wav.getnframes())
+
+
+# The frame's real type comes from its bytes, not from what the client claims.
+_IMAGE_SIGNATURES = (
+    (b"\xff\xd8\xff", "image/jpeg", "jpg"),
+    (b"\x89PNG\r\n\x1a\n", "image/png", "png"),
+)
+
+
+def _image_type(raw: bytes) -> tuple[str, str]:
+    for magic, mime, ext in _IMAGE_SIGNATURES:
+        if raw.startswith(magic):
+            return mime, ext
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    raise InvalidChunk("frame must be a JPEG, PNG or WebP image")
 
 
 def _now() -> str:
@@ -157,16 +176,18 @@ class LiveSessionService:
             entry: dict[str, Any] = {"seq": chunk.seq, "t_sec": round(float(chunk.t_sec or 0), 1), "received_at": _now()}
             if chunk.frame:
                 _, raw = _decode(chunk.frame, "image/", MAX_FRAME_BYTES, "frame")
+                mime, ext = _image_type(raw)
                 (folder / "frames").mkdir(exist_ok=True)
-                name = f"frames/{chunk.seq:06d}.jpg"
+                name = f"frames/{chunk.seq:06d}.{ext}"
                 (folder / name).write_bytes(raw)
                 entry["frame"] = name
+                entry["frame_mime"] = mime
             if chunk.audio:
                 _, raw = _decode(chunk.audio, "audio/", MAX_AUDIO_CHUNK_BYTES, "audio")
                 try:
                     (channels, width, rate), pcm = _read_wav(raw)
                 except (wave.Error, EOFError) as exc:
-                    raise InvalidChunk("audio must be a WAV file") from exc
+                    raise InvalidChunk(f"audio must be a PCM WAV file ({exc})") from exc
                 (folder / "audio").mkdir(exist_ok=True)
                 name = f"audio/{chunk.seq:06d}.wav"
                 (folder / name).write_bytes(raw)
@@ -273,7 +294,7 @@ class LiveSessionService:
             media.append({
                 "name": c["frame"],
                 "label": f"Live camera frame at {c.get('t_sec', 0)} s:",
-                "mime_type": "image/jpeg",
+                "mime_type": c.get("frame_mime") or "image/jpeg",
                 "data": base64.b64encode((folder / c["frame"]).read_bytes()).decode("ascii"),
             })
         return media, note
