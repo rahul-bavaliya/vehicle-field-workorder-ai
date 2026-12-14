@@ -136,3 +136,18 @@ def test_oversized_media_is_skipped_not_sent(ai_on, monkeypatch):
     assert all("inline_data" not in p for p in sent["body"]["contents"][0]["parts"])
     assert all(s.endswith("skipped_request_size_limit") for s in meta["media_sent"])
     assert meta["media_analyzed"] is False
+
+
+def test_network_error_falls_back_to_rules_with_reason(ai_on):
+    ai_on(error=urllib.error.URLError("Name or service not known"))
+    meta = extract_workorder_enrichment(_payload())["extraction_meta"]
+    assert meta["source"] == "rules"
+    assert meta["fallback_reason"] == "Gemini network error: Name or service not known"
+
+
+def test_invalid_json_answer_falls_back_to_rules_with_reason(ai_on):
+    reply = json.dumps({"candidates": [{"content": {"parts": [{"text": "{not json"}]}}]}).encode()
+    ai_on(reply)
+    meta = extract_workorder_enrichment(_payload())["extraction_meta"]
+    assert meta["source"] == "rules"
+    assert meta["fallback_reason"].startswith("Gemini returned invalid JSON")

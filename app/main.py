@@ -1,10 +1,19 @@
 """FastAPI app factory. Run with:  uvicorn app.main:app --reload"""
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
 from app.config import Settings, get_settings
 from app.services.workorders import WorkorderService
+
+
+def cors_origins() -> list[str]:
+    """VFW_CORS_ORIGINS: comma-separated origins allowed to call the API from a browser.
+    Defaults to "*" for the demo; set it to your real front-end origin(s) in any shared deployment."""
+    raw = os.getenv("VFW_CORS_ORIGINS", "*")
+    return [o.strip() for o in raw.split(",") if o.strip()] or ["*"]
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -15,7 +24,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Vehicle Field Work Order AI")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=cors_origins(),
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],

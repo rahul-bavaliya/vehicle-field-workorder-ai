@@ -99,4 +99,7 @@ def get_closeout(workorder_id: str, request: Request):
 
 @router.get("/memory/assets/{asset_id}")
 def get_asset(asset_id: str, request: Request):
-    return _service(request).asset(asset_id)
+    try:
+        return _service(request).asset(asset_id)
+    except InvalidIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

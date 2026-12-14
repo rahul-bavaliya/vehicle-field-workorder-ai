@@ -4,6 +4,7 @@ VFW_DATA_DIR      where runtime data lives (default: ./data, git-ignored)
 GEMINI_API_KEY    turns on AI extraction of photo / video / audio / transcript
 GEMINI_MODEL      Gemini model id (default in app/extraction/gemini.py)
 ENABLE_LLM_EXTRACTION=0   force the built-in rules even with a key
+VFW_CORS_ORIGINS  comma-separated browser origins allowed to call the API (default "*")
 """
 import os
 from dataclasses import dataclass

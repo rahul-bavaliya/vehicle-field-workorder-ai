@@ -84,6 +84,10 @@ def call_gemini(
         except Exception:  # noqa: BLE001
             message = ""
         raise LLMError(f"Gemini HTTP {exc.code}: {message[:300]}".strip()) from exc
+    except urllib.error.URLError as exc:
+        raise LLMError(f"Gemini network error: {exc.reason}") from exc
+    except (TimeoutError, json.JSONDecodeError) as exc:
+        raise LLMError(f"Gemini call failed: {type(exc).__name__}") from exc
 
     usage = raw.get("usageMetadata") if isinstance(raw.get("usageMetadata"), dict) else {}
     token_info: dict[str, int | None] = {
@@ -98,7 +102,10 @@ def call_gemini(
         block = (raw.get("promptFeedback") or {}).get("blockReason")
         raise LLMError(f"Gemini returned no answer{f' (blocked: {block})' if block else ''}")
     text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
-    parsed = json.loads(text)
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LLMError(f"Gemini returned invalid JSON: {exc.msg}") from exc
     return (parsed if isinstance(parsed, dict) else None), token_info
 
 def llm_settings() -> tuple[str, str, str | None]:

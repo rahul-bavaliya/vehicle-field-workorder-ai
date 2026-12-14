@@ -126,4 +126,4 @@ The demo runs as one process with JSON files on local disk, which is fine for a 
 - **Storage:** `JsonWorkorderStore` → a database (e.g. Postgres with JSONB for job lines/observations). Files have no cross-process locking, so two server workers updating the same work order can overwrite each other.
 - **Media:** photos and video go to object storage (S3/GCS) with signed upload URLs instead of base64 inside the JSON request.
 - **AI calls:** run extraction as a background job (queue + worker) and return the draft when ready, with retries and per-key rate limits; Gemini calls take seconds and have quotas.
-- **Security:** add authentication, tenant/site separation and a restricted CORS origin; today any caller can read or write any work order.
+- **Security:** add authentication and tenant/site separation, and set `VFW_CORS_ORIGINS` to your real front-end origin(s); today any caller can read or write any work order.

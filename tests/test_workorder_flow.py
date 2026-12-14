@@ -346,3 +346,12 @@ def test_old_run_command_still_works():
     import wms_mock_server
 
     assert wms_mock_server.app.title == "Vehicle Field Work Order AI"
+
+
+def test_cors_origins_can_be_restricted(monkeypatch):
+    from app.main import cors_origins
+
+    monkeypatch.delenv("VFW_CORS_ORIGINS", raising=False)
+    assert cors_origins() == ["*"]
+    monkeypatch.setenv("VFW_CORS_ORIGINS", "https://a.example, https://b.example")
+    assert cors_origins() == ["https://a.example", "https://b.example"]
