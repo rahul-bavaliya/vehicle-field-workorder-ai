@@ -75,7 +75,7 @@ def test_finished_session_rejects_more_chunks_and_second_finish(client):
 
 
 @pytest.mark.parametrize("chunk, message", [
-    ({}, "no frame, audio or speech_text"),
+    ({}, "no frame, audio, video or speech_text"),
     ({"frame": "data:text/html;base64,PGh0bWw+"}, "frame must be image/"),
     ({"frame": "data:image/jpeg;base64,@@@"}, "not valid base64"),
     ({"audio": "data:audio/wav;base64," + base64.b64encode(b"not a wav").decode()}, "WAV"),
@@ -167,5 +167,76 @@ def test_png_frame_is_stored_and_sent_as_png(client, tmp_path):
     service = client.app.state.live
     assert isinstance(service, LiveSessionService)
     session = service._load(sid)
-    media, _ = service._media_for_ai(service._dir(sid), session["chunks"])
+    media, _ = service._media_for_ai(service._dir(sid), session["chunks"], None, {})
     assert [m["mime_type"] for m in media] == ["image/png"]
+
+
+WEBM_HEAD = b"\x1a\x45\xdf\xa3webm-header-and-cluster-1"
+
+
+def webm(data: bytes) -> str:
+    return "data:video/webm;codecs=vp8,opus;base64," + base64.b64encode(data).decode()
+
+
+def test_recording_is_saved_and_linked_from_the_work_order(client, tmp_path):
+    sid = start(client)["session_id"]
+    send(client, sid, 1, t_sec=5, frame=JPEG, audio=wav_data_url(), video=webm(WEBM_HEAD),
+         speech_text="wash the machine")
+    send(client, sid, 2, t_sec=10, frame=JPEG, audio=wav_data_url(), video=webm(b"cluster-2"))
+    # A late copy of an earlier segment must not be appended after a newer one.
+    send(client, sid, 0, video=webm(b"late"))
+    res = client.post(f"/live/sessions/{sid}/finish").json()
+
+    folder = tmp_path / "data" / "live" / sid
+    assert (folder / "recording.webm").read_bytes() == WEBM_HEAD + b"cluster-2"
+    with wave.open(str(folder / "session_audio.wav")) as merged:
+        assert merged.getnframes() == 2 * 16000
+
+    recs = {r["kind"]: r for r in res["workorder"]["RECORDINGS"]}
+    assert recs["video"]["url"] == f"/live/sessions/{sid}/recording"
+    assert recs["video"]["uri"] == f"live/{sid}/recording.webm"
+    assert recs["video"]["mime_type"] == "video/webm"
+    assert recs["audio"]["url"] == f"/live/sessions/{sid}/audio" and recs["audio"]["duration_sec"] == 2.0
+    assert recs["frames"]["count"] == 2
+
+    # The links work, and the work order keeps them (briefing reads the stored work order).
+    video = client.get(recs["video"]["url"])
+    assert video.status_code == 200 and video.headers["content-type"] == "video/webm"
+    assert video.content == WEBM_HEAD + b"cluster-2"
+    assert client.get(recs["audio"]["url"]).headers["content-type"] == "audio/wav"
+    assert client.get(f"/live/sessions/{sid}/frames/000001.jpg").status_code == 200
+    assert client.get(f"/live/sessions/{sid}/frames/..%2Fsession.json").status_code == 404
+    briefing = client.get(f"/memory/workorders/{res['workorder']['WORKORDER ID']}/briefing").json()
+    assert {r["kind"] for r in briefing["RECORDINGS"]} == {"video", "audio", "frames"}
+
+
+def test_no_recording_yet_is_404(client):
+    sid = start(client)["session_id"]
+    assert client.get(f"/live/sessions/{sid}/recording").status_code == 404
+    assert client.get(f"/live/sessions/{sid}/audio").status_code == 404
+
+
+def test_small_recording_is_sent_to_the_ai_with_fewer_frames(client, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    sent = {}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        sent["body"] = json.loads(req.data.decode())
+        answer = {"job_lines": [{"job_type": "inspection", "title": "Inspect"}]}
+        return Resp(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(answer)}]}}]}).encode())
+
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
+    sid = start(client)["session_id"]
+    for seq in range(1, 11):
+        send(client, sid, seq, t_sec=seq * 5, frame=JPEG, audio=wav_data_url(0.2),
+             video=webm(WEBM_HEAD if seq == 1 else b"cluster"))
+    client.post(f"/live/sessions/{sid}/finish")
+    mimes = [p["inline_data"]["mime_type"] for p in sent["body"]["contents"][0]["parts"] if "inline_data" in p]
+    assert mimes == ["audio/wav", "video/webm"] + ["image/jpeg"] * 4

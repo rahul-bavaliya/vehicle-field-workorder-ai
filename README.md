@@ -108,11 +108,13 @@ curl -s -X POST localhost:8000/wms/workorders -H 'content-type: application/json
 2. Press **Start live capture**, walk around the machine and describe the jobs. Every 3/5/10 seconds the page sends one camera frame, that stretch of audio (16 kHz WAV, microphone and tab audio mixed) and any live captions to `POST /live/sessions/{id}/chunks`.
 3. Press **Finish & create WO**. The server joins the audio into one recording, picks up to 16 frames spread over the session, and builds the draft work order with the same extraction as `/wms/workorders` (Gemini when a key is set, otherwise the rules on the captions and typed notes).
 
-Session files are kept under `data/live/<session_id>/` (`session.json`, `frames/`, `audio/`).
+Everything is saved under `data/live/<session_id>/`: `recording.webm` (the full video with sound, recorded by the browser and uploaded in segments with each chunk), `session_audio.wav` (the full audio, joined on finish), `frames/` and `audio/` (per chunk) and `session.json`. The work order keeps references to them in `RECORDINGS` (on the create response, briefing and closeout): each entry has `kind` (video, audio, frames), `uri` (path in the data dir) and `url` to play it from the API (`GET /live/sessions/{id}/recording`, `/audio`, `/frames/{name}`).
+
+The AI gets the session audio, plus the video itself when audio and video together fit in one request (about 15 MB), with 4 stills; longer sessions send 16 stills instead of the video.
 
 **Testing with a YouTube video as if a phone were streaming it:** play the video in OBS (Browser or Media source), click *Start Virtual Camera*, then pick *OBS Virtual Camera* on `/live`. Or choose *Share a tab or screen*, pick the tab playing the video and turn on *Also share tab audio*.
 
-API: `POST /live/sessions` → `POST /live/sessions/{id}/chunks` (`seq`, `t_sec`, `frame`, `audio`, `speech_text`; a resent `seq` is ignored) → `POST /live/sessions/{id}/finish` (optional `notes`). `GET /live/sessions/{id}` shows progress and the result.
+API: `POST /live/sessions` → `POST /live/sessions/{id}/chunks` (`seq`, `t_sec`, `frame`, `audio`, `video`, `speech_text`; a resent `seq` is ignored) → `POST /live/sessions/{id}/finish` (optional `notes`). `GET /live/sessions/{id}` shows progress and the result.
 
 ### AI extraction (photo, video, audio and transcript)
 

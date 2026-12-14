@@ -38,6 +38,7 @@ class LiveChunkIn(BaseModel):
     t_sec: float = Field(default=0, ge=0)
     frame: str | None = None
     audio: str | None = None
+    video: str | None = None
     speech_text: str | None = Field(default=None, max_length=5000)
 
 

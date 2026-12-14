@@ -121,6 +121,10 @@
     let streams = [];
     let audioCtx = null;
     let processor = null;
+    let mixDest = null;
+    let recorder = null;
+    let videoBlobs = [];
+    let chain = Promise.resolve();
     let pcmBuffers = [];
     let tickTimer = null;
     let clockTimer = null;
@@ -176,7 +180,12 @@
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       // Every source (mic, tab audio) is mixed into one mono recording.
       processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      audioStreams.forEach(s => audioCtx.createMediaStreamSource(s).connect(processor));
+      mixDest = audioCtx.createMediaStreamDestination();  // the same mix goes into the video recording
+      audioStreams.forEach(s => {
+        const src = audioCtx.createMediaStreamSource(s);
+        src.connect(processor);
+        src.connect(mixDest);
+      });
       const mute = audioCtx.createGain();
       mute.gain.value = 0;
       processor.connect(mute);
@@ -221,6 +230,44 @@
       const bytes = new Uint8Array(buf);
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       return "data:audio/wav;base64," + btoa(binary);
+    }
+
+    // The full recording (video + mixed sound), sent in segments with each chunk and joined on the server.
+    function startRecorder(videoStream, sliceMs) {
+      if (!window.MediaRecorder) return;
+      const type = ["video/webm;codecs=vp8,opus", "video/webm", "video/mp4"].find(t => MediaRecorder.isTypeSupported(t));
+      const tracks = [...videoStream.getVideoTracks(), ...(mixDest ? mixDest.stream.getAudioTracks() : [])];
+      try {
+        recorder = new MediaRecorder(new MediaStream(tracks), {
+          ...(type ? { mimeType: type } : {}), videoBitsPerSecond: 1_000_000, audioBitsPerSecond: 64_000
+        });
+      } catch (err) {
+        console.warn("Video recording not available:", err);
+        recorder = null;
+        return;
+      }
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size) videoBlobs.push(e.data); };
+      recorder.start(sliceMs);
+    }
+
+    function stopRecorder() {
+      if (!recorder || recorder.state === "inactive") return Promise.resolve();
+      return new Promise((resolve) => {
+        recorder.addEventListener("stop", () => resolve(), { once: true });
+        recorder.stop();
+      });
+    }
+
+    async function takeVideo() {
+      if (!videoBlobs.length) return null;
+      const blob = new Blob(videoBlobs, { type: videoBlobs[0].type || "video/webm" });
+      videoBlobs = [];
+      return await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
     }
 
     function takeFrame() {
@@ -270,7 +317,7 @@
       $("audioSecs").textContent = Math.round(audioSeconds);
     }
 
-    function queueChunk() {
+    async function queueChunk() {
       const chunk = {
         seq: ++seq,
         t_sec: Math.round((Date.now() - startedAt) / 100) / 10,
@@ -279,7 +326,8 @@
         speech_text: speechPending.trim() || null
       };
       speechPending = "";
-      if (chunk.frame || chunk.audio || chunk.speech_text) pending.push(chunk);
+      chunk.video = await takeVideo();
+      if (chunk.frame || chunk.audio || chunk.video || chunk.speech_text) pending.push(chunk);
       updateStats();
     }
 
@@ -338,7 +386,8 @@
         try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
 
         const every = Number($("intervalSel").value) * 1000;
-        tickTimer = setInterval(() => { queueChunk(); flush(); }, every);
+        startRecorder(opened.video, every);
+        tickTimer = setInterval(() => { chain = chain.then(queueChunk).then(flush).catch(console.error); }, every);
         clockTimer = setInterval(() => { $("elapsed").textContent = fmtTime(Date.now() - startedAt); }, 500);
         $("recState").innerHTML = '<span class="rec">● LIVE</span>';
         $("finishBtn").disabled = false;
@@ -359,8 +408,10 @@
       recognizer = null;
       streams.forEach(s => s.getTracks().forEach(t => t.stop()));
       streams = [];
+      if (recorder && recorder.state !== "inactive") { try { recorder.stop(); } catch {} }
+      recorder = null;
       if (audioCtx) { audioCtx.close().catch(() => {}); }
-      audioCtx = null; processor = null;
+      audioCtx = null; processor = null; mixDest = null;
       try { wakeLock?.release(); } catch {}
       wakeLock = null;
     }
@@ -369,7 +420,10 @@
       if (!session) return;
       $("finishBtn").disabled = true;
       running = false;
-      queueChunk();  // last few seconds
+      clearInterval(tickTimer);
+      await chain;
+      await stopRecorder();  // delivers the last video segment
+      await queueChunk();    // last few seconds
       stopMedia();
       $("recState").textContent = "Sending the last chunks…";
       for (let i = 0; i < 5 && pending.length; i++) {
@@ -409,6 +463,21 @@
         `\n\n${lines.length} job line(s):` +
         lines.map(l => `\n${l.line_no}. ${l.title}${l.correct ? ": " + l.correct : ""}`).join("") +
         (missing ? `\n\nStill to confirm:${missing}` : "") + warnings;
+      const server = $("serverUrl").value.trim().replace(/\/+$/, "");
+      const recs = (wo.RECORDINGS || []).filter(r => r.kind !== "frames");
+      if (recs.length) {
+        const box = document.createElement("div");
+        box.innerHTML = "<br><b>Recordings saved with this work order:</b>";
+        recs.forEach(r => {
+          const a = document.createElement("a");
+          a.href = server + r.url;
+          a.target = "_blank";
+          a.textContent = `${r.kind === "video" ? "▶ Video" : "♪ Audio"} (${r.duration_sec} s, ${(r.bytes / 1e6).toFixed(1)} MB)`;
+          box.appendChild(document.createElement("br"));
+          box.appendChild(a);
+        });
+        resultEl.appendChild(box);
+      }
       resultJsonEl.textContent = JSON.stringify(wo, null, 2);
       resultJsonEl.style.display = "block";
     }
