@@ -53,6 +53,8 @@ def root() -> dict[str, Any]:
             "POST /live/sessions/{session_id}/chunks",
             "POST /live/sessions/{session_id}/finish",
             "GET /live/sessions/{session_id}",
+            "POST /calls (body = call recording)",
+            "GET /calls/{call_id}",
         ],
         "pages": {"capture": "/capture", "live": "/live", "workorders": "/workorders"},
     }

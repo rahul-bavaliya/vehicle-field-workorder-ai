@@ -83,6 +83,7 @@ class LiveChunk:
     frame: str | None = None  # data:image/jpeg;base64,...
     audio: str | None = None  # data:audio/wav;base64,...
     video: str | None = None  # data:video/webm;base64,... next segment of the recording
+    audio_level: dict[str, Any] | None = None  # {"noise_db", "speech_db", "level": ok|noisy|too_noisy}
     speech_text: str | None = None
 
 
@@ -125,6 +126,42 @@ def _image_type(raw: bytes) -> tuple[str, str]:
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return "image/webp", "webp"
     raise InvalidChunk("frame must be a JPEG, PNG or WebP image")
+
+
+def _db(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return -90.0
+
+
+def noise_summary(chunks: list[dict[str, Any]]) -> dict[str, Any]:
+    """How noisy the shop was, from the phone's per-chunk sound levels: a note for the AI and a
+    warning for the technician when a good part of the recording was hard to hear."""
+    levels = [c["audio_level"] for c in chunks if isinstance(c.get("audio_level"), dict)]
+    if not levels:
+        return {"stats": None, "context": None, "warnings": []}
+    noisy = [lv for lv in levels if lv.get("level") in ("noisy", "too_noisy")]
+    too_noisy = [lv for lv in levels if lv.get("level") == "too_noisy"]
+    floors = sorted(_db(lv.get("noise_db")) for lv in levels)
+    stats = {
+        "chunks_measured": len(levels),
+        "noisy_pct": round(100 * len(noisy) / len(levels)),
+        "too_noisy_pct": round(100 * len(too_noisy) / len(levels)),
+        "median_noise_db": round(floors[len(floors) // 2]),
+    }
+    context = None
+    if stats["noisy_pct"] >= 30:
+        context = (
+            f"The shop was noisy for {stats['noisy_pct']}% of the recording (background about "
+            f"{stats['median_noise_db']} dBFS). Listen carefully to the technician; do not guess unclear words or numbers."
+        )
+    warnings = []
+    if stats["too_noisy_pct"] >= 30:
+        warnings.append(
+            f"The shop was too noisy for {stats['too_noisy_pct']}% of the recording: check every job line and number."
+        )
+    return {"stats": stats, "context": context, "warnings": warnings}
 
 
 def _now() -> str:
@@ -224,6 +261,8 @@ class LiveSessionService:
                 entry["audio_seconds"] = round(len(pcm) / max(1, channels * width * rate), 2)
             if chunk.video:
                 self._append_video(session, folder, chunk, entry)
+            if chunk.audio_level:
+                entry["audio_level"] = chunk.audio_level
             text = re.sub(r"\s+", " ", chunk.speech_text or "").strip()[:2000]
             if text:
                 entry["speech_text"] = text
@@ -291,7 +330,7 @@ class LiveSessionService:
     def get(self, session_id: str) -> dict[str, Any]:
         session = self._load(session_id)
         out = self.summary(session)
-        for key in ("result", "workorder", "error", "ai_input"):
+        for key in ("result", "workorder", "error", "ai_input", "noise"):
             if session.get(key):
                 out[key] = session[key]
         return out
@@ -364,10 +403,13 @@ class LiveSessionService:
             }],
             "missing_info": [],
         }
+        noise = noise_summary(chunks)
         result = self.workorders.create_from_capture(
             payload,
             live_media=live_media,
             recordings=self._recordings(session, full_audio, duration),
+            capture_context=noise["context"],
+            capture_warnings=noise["warnings"],
         )
 
         with self._lock(session_id):
@@ -375,6 +417,7 @@ class LiveSessionService:
             session["status"] = "finished"
             session["finished_at"] = now
             session["ai_input"] = ai_note or None
+            session["noise"] = noise["stats"]
             session["result"] = {"workorder_id": result.get("WORKORDER ID"), "title": result.get("WORKORDER TITLE")}
             session["workorder"] = result
             self._save(session)
