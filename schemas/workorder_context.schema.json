@@ -43,7 +43,7 @@
         "properties": {
           "obs_id": { "type": "string" },
           "observed_at": { "type": "string", "format": "date-time" },
-          "source_type": { "type": "string", "enum": ["audio", "image", "text"] },
+          "source_type": { "type": "string", "enum": ["audio", "image", "video", "text", "fused"] },
           "media_uri": { "type": ["string", "null"] },
           "subject": { "type": "string" },
           "observation": { "type": "string" },
@@ -52,7 +52,9 @@
             "type": "string",
             "enum": ["unverified", "in_progress", "resolved", "superseded"]
           },
-          "supersedes_obs_id": { "type": ["string", "null"] }
+          "supersedes_obs_id": { "type": ["string", "null"] },
+          "resolves_obs_ids": { "type": "array", "items": { "type": "string" } },
+          "resolved_by_obs_id": { "type": ["string", "null"] }
         }
       }
     },
