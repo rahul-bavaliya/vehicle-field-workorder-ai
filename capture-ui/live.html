@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Capture: Work Order</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #111; }
+    .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    h2 { margin: 0 0 8px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-top: 10px; }
+    input, select, textarea, button { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 10px; border-radius: 8px; border: 1px solid #ccc; font-size: 15px; }
+    input[type="checkbox"] { width: auto; margin-right: 6px; }
+    .inline-check { display: flex; align-items: center; font-weight: 500; margin-top: 8px; }
+    button { background: #1a56db; color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    button.stop { background: #b91c1c; }
+    video { width: 100%; max-height: 50vh; background: #000; border-radius: 8px; margin-top: 8px; }
+    .row { display: flex; gap: 8px; margin-top: 8px; }
+    .row > * { flex: 1; }
+    .hint { font-size: 12px; color: #4b5563; margin-top: 4px; }
+    .stats { display: flex; gap: 12px; flex-wrap: wrap; font-size: 14px; margin-top: 8px; }
+    .stats b { font-variant-numeric: tabular-nums; }
+    .rec { color: #b91c1c; font-weight: 700; }
+    #captions { min-height: 2.5em; font-size: 14px; background: #f3f4f6; border-radius: 8px; padding: 8px; margin-top: 8px; }
+    #result { white-space: pre-line; }
+    pre { background: #111827; color: #e5e7eb; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h2>Live Capture → Work Order</h2>
+
+  <div class="card">
+    <label for="sourceSel">Video source</label>
+    <select id="sourceSel">
+      <option value="camera" selected>Camera (phone rear camera, webcam or OBS Virtual Camera)</option>
+      <option value="tab">Share a browser tab or screen (e.g. a YouTube video)</option>
+    </select>
+    <div id="cameraBox">
+      <label for="cameraSel">Camera</label>
+      <select id="cameraSel"><option value="">Rear camera (default)</option></select>
+      <div class="hint">To test with a YouTube video as if a phone were streaming it: play it in OBS, click
+        "Start Virtual Camera", then pick "OBS Virtual Camera" here.</div>
+    </div>
+    <div id="tabBox" class="hint" style="display:none;">Chrome will ask which tab to share. Pick the tab
+      playing the video and turn on "Also share tab audio" so the video's sound is analysed too.</div>
+
+    <label class="inline-check"><input type="checkbox" id="micChk" checked />Record the microphone (technician's voice)</label>
+    <label class="inline-check"><input type="checkbox" id="captionsChk" checked />Live captions (browser speech-to-text)</label>
+
+    <label for="intervalSel">Send a frame and audio every</label>
+    <select id="intervalSel">
+      <option value="3">3 seconds</option>
+      <option value="5" selected>5 seconds</option>
+      <option value="10">10 seconds</option>
+    </select>
+
+    <label for="serverUrl">Server</label>
+    <input id="serverUrl" />
+
+    <div class="row">
+      <button type="button" id="startBtn">● Start live capture</button>
+      <button type="button" id="finishBtn" class="stop" disabled>■ Finish & create WO</button>
+    </div>
+
+    <video id="preview" autoplay muted playsinline></video>
+    <div class="stats">
+      <span id="recState">Idle</span>
+      <span>Time <b id="elapsed">0:00</b></span>
+      <span>Chunks sent <b id="sentCount">0</b></span>
+      <span>Waiting <b id="pendingCount">0</b></span>
+      <span>Audio <b id="audioSecs">0</b> s</span>
+    </div>
+    <div id="captions" class="hint">Captions appear here while you talk.</div>
+
+    <label for="notesInput">Typed notes (optional, added to the transcript)</label>
+    <textarea id="notesInput" rows="2" placeholder="e.g. Customer says the AC blows warm"></textarea>
+  </div>
+
+  <div class="card">
+    <div id="result">The work order appears here when you finish.</div>
+    <pre id="resultJson" style="display:none;"></pre>
+  </div>
+
+  <script>
+    const TARGET_RATE = 16000;
+    const FRAME_MAX_W = 960;
+
+    const $ = (id) => document.getElementById(id);
+    const previewEl = $("preview");
+    const resultEl = $("result");
+    const resultJsonEl = $("resultJson");
+    const captionsEl = $("captions");
+
+    $("serverUrl").value = location.protocol.startsWith("http") ? location.origin : "http://localhost:8000";
+
+    $("sourceSel").addEventListener("change", () => {
+      const tab = $("sourceSel").value === "tab";
+      $("cameraBox").style.display = tab ? "none" : "block";
+      $("tabBox").style.display = tab ? "block" : "none";
+    });
+
+    async function listCameras() {
+      if (!navigator.mediaDevices?.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const sel = $("cameraSel");
+      const current = sel.value;
+      sel.innerHTML = '<option value="">Rear camera (default)</option>';
+      devices.filter(d => d.kind === "videoinput").forEach((d, i) => {
+        const opt = document.createElement("option");
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Camera ${i + 1}`;
+        sel.appendChild(opt);
+      });
+      sel.value = current;
+    }
+    listCameras();
+
+    // ---- state -------------------------------------------------------------------
+    let session = null;
+    let streams = [];
+    let audioCtx = null;
+    let processor = null;
+    let pcmBuffers = [];
+    let tickTimer = null;
+    let clockTimer = null;
+    let startedAt = 0;
+    let seq = 0;
+    let pending = [];
+    let sending = false;
+    let sentCount = 0;
+    let audioSeconds = 0;
+    let speechPending = "";
+    let recognizer = null;
+    let wakeLock = null;
+    let running = false;
+
+    function api(path) { return $("serverUrl").value.trim().replace(/\/+$/, "") + path; }
+
+    async function postJson(path, body) {
+      const res = await fetch(api(path), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {})
+      });
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch { data = { detail: text }; }
+      if (!res.ok) {
+        const err = new Error(`HTTP ${res.status}: ${typeof data.detail === "string" ? data.detail : text}`);
+        err.status = res.status;
+        throw err;
+      }
+      return data;
+    }
+
+    // ---- media -------------------------------------------------------------------
+    async function openStreams() {
+      const useMic = $("micChk").checked;
+      if ($("sourceSel").value === "tab") {
+        if (!navigator.mediaDevices.getDisplayMedia) throw new Error("This browser can't share a tab. Use desktop Chrome or Edge.");
+        const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: true });
+        const mic = useMic ? await navigator.mediaDevices.getUserMedia({ audio: true }) : null;
+        return { video: display, audioStreams: [display, mic].filter(s => s && s.getAudioTracks().length) };
+      }
+      const deviceId = $("cameraSel").value;
+      const video = deviceId
+        ? { deviceId: { exact: deviceId }, width: { ideal: 1280 } }
+        : { facingMode: { ideal: "environment" }, width: { ideal: 1280 } };
+      const cam = await navigator.mediaDevices.getUserMedia({ video, audio: useMic });
+      return { video: cam, audioStreams: cam.getAudioTracks().length ? [cam] : [] };
+    }
+
+    function startAudio(audioStreams) {
+      if (!audioStreams.length) return;
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      // Every source (mic, tab audio) is mixed into one mono recording.
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      audioStreams.forEach(s => audioCtx.createMediaStreamSource(s).connect(processor));
+      const mute = audioCtx.createGain();
+      mute.gain.value = 0;
+      processor.connect(mute);
+      mute.connect(audioCtx.destination);
+      processor.onaudioprocess = (e) => {
+        if (running) pcmBuffers.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+    }
+
+    function takeWav() {
+      if (!audioCtx || !pcmBuffers.length) return null;
+      const total = pcmBuffers.reduce((n, b) => n + b.length, 0);
+      const input = new Float32Array(total);
+      let offset = 0;
+      for (const b of pcmBuffers) { input.set(b, offset); offset += b.length; }
+      pcmBuffers = [];
+
+      // Downsample to 16 kHz by averaging.
+      const ratio = audioCtx.sampleRate / TARGET_RATE;
+      const outLen = Math.floor(input.length / ratio);
+      const pcm = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const start = Math.floor(i * ratio), end = Math.min(input.length, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += input[j];
+        const v = Math.max(-1, Math.min(1, sum / Math.max(1, end - start)));
+        pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+      }
+      audioSeconds += outLen / TARGET_RATE;
+
+      const buf = new ArrayBuffer(44 + pcm.length * 2);
+      const view = new DataView(buf);
+      const str = (o, s) => [...s].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+      str(0, "RIFF"); view.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE");
+      str(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+      view.setUint32(24, TARGET_RATE, true); view.setUint32(28, TARGET_RATE * 2, true);
+      view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+      str(36, "data"); view.setUint32(40, pcm.length * 2, true);
+      new Int16Array(buf, 44).set(pcm);
+
+      let binary = "";
+      const bytes = new Uint8Array(buf);
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return "data:audio/wav;base64," + btoa(binary);
+    }
+
+    function takeFrame() {
+      const w = previewEl.videoWidth, h = previewEl.videoHeight;
+      if (!w || !h) return null;
+      const scale = w > FRAME_MAX_W ? FRAME_MAX_W / w : 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(w * scale);
+      canvas.height = Math.round(h * scale);
+      canvas.getContext("2d").drawImage(previewEl, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.7);
+    }
+
+    function startCaptions() {
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!$("captionsChk").checked || !SpeechRec) {
+        if ($("captionsChk").checked) captionsEl.textContent = "Live captions aren't supported in this browser. The audio is still sent to the AI.";
+        return;
+      }
+      recognizer = new SpeechRec();
+      recognizer.lang = "en-US";
+      recognizer.continuous = true;
+      recognizer.interimResults = true;
+      recognizer.onresult = (event) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const text = event.results[i][0].transcript;
+          if (event.results[i].isFinal) speechPending += (speechPending ? " " : "") + text.trim();
+          else interim += text;
+        }
+        captionsEl.textContent = (speechPending + " " + interim).trim() || "…";
+      };
+      recognizer.onerror = (e) => {
+        if (e.error === "not-allowed" || e.error === "audio-capture" || e.error === "service-not-allowed") {
+          captionsEl.textContent = `Live captions unavailable (${e.error}). The audio is still sent to the AI.`;
+          recognizer = null;
+        }
+      };
+      recognizer.onend = () => { if (running && recognizer) { try { recognizer.start(); } catch {} } };
+      try { recognizer.start(); } catch {}
+    }
+
+    // ---- streaming ---------------------------------------------------------------
+    function updateStats() {
+      $("sentCount").textContent = sentCount;
+      $("pendingCount").textContent = pending.length;
+      $("audioSecs").textContent = Math.round(audioSeconds);
+    }
+
+    function queueChunk() {
+      const chunk = {
+        seq: ++seq,
+        t_sec: Math.round((Date.now() - startedAt) / 100) / 10,
+        frame: takeFrame(),
+        audio: takeWav(),
+        speech_text: speechPending.trim() || null
+      };
+      speechPending = "";
+      if (chunk.frame || chunk.audio || chunk.speech_text) pending.push(chunk);
+      updateStats();
+    }
+
+    async function flush() {
+      if (sending || !session) return;
+      sending = true;
+      try {
+        while (pending.length) {
+          try {
+            await postJson(`/live/sessions/${encodeURIComponent(session.session_id)}/chunks`, pending[0]);
+          } catch (err) {
+            if (err.status === 422) {
+              console.warn("Chunk rejected, skipping:", err.message);
+            } else {
+              $("recState").textContent = `⚠ Network problem, will retry (${err.message})`;
+              break;
+            }
+          }
+          pending.shift();
+          sentCount += 1;
+          updateStats();
+        }
+        if (!pending.length && running) $("recState").innerHTML = '<span class="rec">● LIVE</span>';
+      } finally {
+        sending = false;
+      }
+    }
+
+    function fmtTime(ms) {
+      const s = Math.floor(ms / 1000);
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    }
+
+    $("startBtn").addEventListener("click", async () => {
+      $("startBtn").disabled = true;
+      resultEl.textContent = "Starting…";
+      resultJsonEl.style.display = "none";
+      try {
+        const opened = await openStreams();
+        streams = [opened.video, ...opened.audioStreams];
+        previewEl.srcObject = opened.video;
+        await previewEl.play().catch(() => {});
+        listCameras();
+        opened.video.getVideoTracks()[0]?.addEventListener("ended", () => { if (running) $("finishBtn").click(); });
+
+        session = await postJson("/live/sessions", { source: $("sourceSel").value });
+        seq = 0; sentCount = 0; audioSeconds = 0; pending = []; pcmBuffers = []; speechPending = "";
+        running = true;
+        startedAt = Date.now();
+        startAudio(opened.audioStreams);
+        startCaptions();
+        try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+
+        const every = Number($("intervalSel").value) * 1000;
+        tickTimer = setInterval(() => { queueChunk(); flush(); }, every);
+        clockTimer = setInterval(() => { $("elapsed").textContent = fmtTime(Date.now() - startedAt); }, 500);
+        $("recState").innerHTML = '<span class="rec">● LIVE</span>';
+        $("finishBtn").disabled = false;
+        resultEl.textContent = `Live session ${session.session_id} → work order ${session.workorder_id}. Walk around the machine and describe the jobs.`;
+      } catch (err) {
+        resultEl.textContent = `Could not start: ${err.message}` +
+          (location.protocol === "http:" && location.hostname !== "localhost"
+            ? "\nCamera and microphone need https (open the Codespaces https address) or localhost." : "");
+        stopMedia();
+        $("startBtn").disabled = false;
+      }
+    });
+
+    function stopMedia() {
+      running = false;
+      clearInterval(tickTimer); clearInterval(clockTimer);
+      try { recognizer?.stop(); } catch {}
+      recognizer = null;
+      streams.forEach(s => s.getTracks().forEach(t => t.stop()));
+      streams = [];
+      if (audioCtx) { audioCtx.close().catch(() => {}); }
+      audioCtx = null; processor = null;
+      try { wakeLock?.release(); } catch {}
+      wakeLock = null;
+    }
+
+    $("finishBtn").addEventListener("click", async () => {
+      if (!session) return;
+      $("finishBtn").disabled = true;
+      running = false;
+      queueChunk();  // last few seconds
+      stopMedia();
+      $("recState").textContent = "Sending the last chunks…";
+      for (let i = 0; i < 5 && pending.length; i++) {
+        await flush();
+        if (pending.length) await new Promise(r => setTimeout(r, 1500));
+      }
+      const unsent = pending.length;
+      $("recState").textContent = "Building the work order…";
+      try {
+        const data = await postJson(`/live/sessions/${encodeURIComponent(session.session_id)}/finish`, {
+          notes: $("notesInput").value.trim() || null
+        });
+        showResult(data.workorder, data.session);
+        $("recState").textContent = unsent ? `Done (⚠ ${unsent} chunk(s) never reached the server)` : "Done";
+      } catch (err) {
+        resultEl.textContent = `Finish failed: ${err.message}`;
+        $("recState").textContent = "Error";
+        $("finishBtn").disabled = false;  // allow retrying the finish
+        return;
+      }
+      session = null;
+      $("startBtn").disabled = false;
+    });
+
+    function showResult(wo, info) {
+      const lines = wo["JOB LINES"] || [];
+      const ex = wo.extraction || {};
+      const via = ex.source === "gemini"
+        ? `AI (${ex.model})${ex.media_analyzed ? ", video frames and audio analysed" : ""}`
+        : `built-in rules from the captions and notes (${ex.fallback_reason || "AI off"})`;
+      const missing = (wo.missing_info || []).map(m => `\n• ${m}`).join("");
+      const warnings = (ex.warnings || []).map(w => `\n⚠ ${w}`).join("");
+      resultEl.textContent =
+        `${wo["WORKORDER ID"]}: ${wo["WORKORDER TITLE"] || ""}` +
+        `\nMake / model / serial: ${wo.MAKE || "?"} / ${wo.MODEL || "?"} / ${wo["SERIAL NUMBER"] || "?"}` +
+        `\nBuilt by ${via} from ${info.chunks} chunk(s), ${info.frames} frame(s), ${info.audio_seconds} s of audio.` +
+        `\n\n${lines.length} job line(s):` +
+        lines.map(l => `\n${l.line_no}. ${l.title}${l.correct ? ": " + l.correct : ""}`).join("") +
+        (missing ? `\n\nStill to confirm:${missing}` : "") + warnings;
+      resultJsonEl.textContent = JSON.stringify(wo, null, 2);
+      resultJsonEl.style.display = "block";
+    }
+  </script>
+</body>
+</html>

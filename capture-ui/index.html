@@ -25,6 +25,7 @@
 </head>
 <body>
   <h2>Field Capture (Upload File or Paste Link)</h2>
+  <p class="hint">Want to stream from the camera instead? <a href="live">Open live capture →</a></p>
 
   <div class="card">
     <label for="videoMode">1. Video — Upload File or Link</label>
@@ -387,6 +388,10 @@
         observations,
         missing_info: []
       };
+    }
+
+    if (location.protocol.startsWith("http") && location.pathname.replace(/\/+$/, "").endsWith("/capture")) {
+      document.getElementById("endpointUrl").value = location.origin + "/wms/workorders";
     }
 
     function baseServerUrl() {

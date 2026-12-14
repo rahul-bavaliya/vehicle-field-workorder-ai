@@ -1,8 +1,10 @@
 """HTTP routes. Each one parses the request, calls WorkorderService and maps errors to status codes."""
 import json
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse
 from fastapi.concurrency import run_in_threadpool
 
 from app.api.schemas import LiveObservationUpdate
@@ -17,6 +19,8 @@ from app.services.workorders import (
 from app.storage.ids import InvalidIdError
 
 router = APIRouter()
+
+CAPTURE_UI_DIR = Path(__file__).resolve().parents[2] / "capture-ui"
 
 
 def _service(request: Request) -> WorkorderService:
@@ -39,8 +43,25 @@ def root() -> dict[str, Any]:
             "POST /memory/workorders/{workorder_id}/observations",
             "GET /memory/workorders/{workorder_id}/closeout",
             "GET /memory/assets/{asset_id}",
+            "POST /live/sessions",
+            "POST /live/sessions/{session_id}/chunks",
+            "POST /live/sessions/{session_id}/finish",
+            "GET /live/sessions/{session_id}",
         ],
+        "pages": {"capture": "/capture", "live": "/live"},
     }
+
+
+# The capture pages are served by the API itself, so a phone can open them over the same
+# https address (Codespaces forwarded port): camera and mic only work on https or localhost.
+@router.get("/capture", include_in_schema=False)
+def capture_page():
+    return FileResponse(CAPTURE_UI_DIR / "index.html", media_type="text/html")
+
+
+@router.get("/live", include_in_schema=False)
+def live_page():
+    return FileResponse(CAPTURE_UI_DIR / "live.html", media_type="text/html")
 
 
 @router.post("/wms/workorders")

@@ -30,6 +30,13 @@ def write_json_atomic(path: Path, data: Any) -> None:
         raise
 
 
+def read_json(path: Path) -> Any | None:
+    """The file's JSON, or None when it does not exist."""
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 class JsonWorkorderStore:
     def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir

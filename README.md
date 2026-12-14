@@ -18,10 +18,12 @@ app/
   config.py               settings from env / .env (data dir, AI key)
   api/
     routes.py             HTTP endpoints only: parse request, call the service, map errors
-    schemas.py            request models (live observation update)
+    live_routes.py        live capture session endpoints (/live/sessions)
+    schemas.py            request models (live observation update, live sessions)
   services/
     workorders.py         use cases: create draft from capture, live update, briefing, closeout
     media.py              saves photos from a capture into the data dir
+    live.py               live capture sessions: store chunks, merge audio, pick key frames, build the WO
   extraction/
     pipeline.py           AI first, rules as fallback; fills job lines, asset, missing info
     gemini.py             Gemini multimodal call (transcript + photo + video + audio)
@@ -33,7 +35,8 @@ app/
     ids.py                safe ids for file names
   schema.py               payload schema v2, v1 conversion, header fields
   seed.py                 python -m app.seed: copy demo data into the data dir
-capture-ui/index.html     capture page (phone / glasses companion)
+capture-ui/index.html     capture page: upload files or paste links (served at /capture)
+capture-ui/live.html      live capture page: camera, virtual camera or shared tab (served at /live)
 schemas/                  JSON schema of the capture payload
 examples/                 example payload
 seed/demo/                demo work orders and assets (read-only source for app.seed)
@@ -88,7 +91,7 @@ python -m app.seed          # optional: load the demo work orders into ./data
 uvicorn app.main:app --reload --port 8000   # the old "uvicorn wms_mock_server:app" still works
 ```
 
-Open `capture-ui/index.html` in a browser (for a phone on the same network, serve the folder with `python -m http.server 5500 -d capture-ui` and set the endpoint field to `http://<your-computer-ip>:8000/wms/workorders`).
+The server also serves the capture pages: open `http://localhost:8000/capture` (upload or link media) or `http://localhost:8000/live` (live capture). On a phone, open the Codespaces **https** address of port 8000 (camera and microphone only work over https or on localhost).
 
 Try it without the UI:
 
@@ -96,6 +99,20 @@ Try it without the UI:
 curl -s -X POST localhost:8000/wms/workorders -H 'content-type: application/json' \
   -d @examples/wms_workorder_payload.json
 ```
+
+### Live capture (phone camera, virtual camera or a shared tab)
+
+`/live` turns the browser into a live capture device:
+
+1. Pick the source: the phone's rear camera, any camera the browser sees (including **OBS Virtual Camera**), or **Share a tab or screen** (desktop Chrome/Edge).
+2. Press **Start live capture**, walk around the machine and describe the jobs. Every 3/5/10 seconds the page sends one camera frame, that stretch of audio (16 kHz WAV, microphone and tab audio mixed) and any live captions to `POST /live/sessions/{id}/chunks`.
+3. Press **Finish & create WO**. The server joins the audio into one recording, picks up to 16 frames spread over the session, and builds the draft work order with the same extraction as `/wms/workorders` (Gemini when a key is set, otherwise the rules on the captions and typed notes).
+
+Session files are kept under `data/live/<session_id>/` (`session.json`, `frames/`, `audio/`).
+
+**Testing with a YouTube video as if a phone were streaming it:** play the video in OBS (Browser or Media source), click *Start Virtual Camera*, then pick *OBS Virtual Camera* on `/live`. Or choose *Share a tab or screen*, pick the tab playing the video and turn on *Also share tab audio*.
+
+API: `POST /live/sessions` → `POST /live/sessions/{id}/chunks` (`seq`, `t_sec`, `frame`, `audio`, `speech_text`; a resent `seq` is ignored) → `POST /live/sessions/{id}/finish` (optional `notes`). `GET /live/sessions/{id}` shows progress and the result.
 
 ### AI extraction (photo, video, audio and transcript)
 
