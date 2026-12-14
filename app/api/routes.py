@@ -7,12 +7,14 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.schemas import LiveObservationUpdate
+from app.api.schemas import LiveObservationUpdate, TechReviewIn
 from app.extraction.gemini import llm_settings
 from app.services.workorders import (
     CloseoutBlocked,
     InvalidUpdate,
     ObservationUpdate,
+    ReviewedJobLine,
+    TechReview,
     WorkorderNotFound,
     WorkorderService,
 )
@@ -41,6 +43,7 @@ def root() -> dict[str, Any]:
             "POST /wms/workorders",
             "GET /memory/workorders/{workorder_id}/briefing",
             "POST /memory/workorders/{workorder_id}/observations",
+            "PUT /memory/workorders/{workorder_id}/review",
             "GET /memory/workorders/{workorder_id}/closeout",
             "GET /memory/assets/{asset_id}",
             "POST /live/sessions",
@@ -108,6 +111,19 @@ def append_observation(workorder_id: str, update: LiveObservationUpdate, request
             },
         ) from exc
     return {"status": "updated", "workorder_memory": updated}
+
+
+@router.put("/memory/workorders/{workorder_id}/review")
+def review_workorder(workorder_id: str, body: TechReviewIn, request: Request):
+    """The technician's corrections from the phone: asset identity and the full list of job lines."""
+    data = body.model_dump()
+    review = TechReview(**{**data, "job_lines": [ReviewedJobLine(**line) for line in data["job_lines"]]})
+    try:
+        return _service(request).review(workorder_id, review)
+    except WorkorderNotFound as exc:
+        raise _not_found(workorder_id) from exc
+    except InvalidUpdate as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/memory/workorders/{workorder_id}/closeout")
