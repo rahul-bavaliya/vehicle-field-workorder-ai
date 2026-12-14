@@ -56,7 +56,7 @@ def to_all_caps_or_none(value: Any) -> str | None:
 
 
 def _shorten_to_concise_phrase(text: str, max_words: int = 6) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9\s/-]+", " ", _strip_urls_and_placeholders(text or "")).strip().upper()
+    cleaned = re.sub(r"[^A-Za-z0-9\s/&-]+", " ", _strip_urls_and_placeholders(text or "")).strip().upper()
     if not cleaned:
         return "GENERAL EQUIPMENT INSPECTION"
     words = [w for w in cleaned.split() if w]
@@ -263,6 +263,121 @@ def _sentence_with_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
     return None
 
 
+MAX_JOB_LINES = 10
+MAX_CORRECT_WORDS = 12
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<=[.!?;])\s+|\n+|,?\s+\b(?:then|and then|also|plus)\b\s+"
+    # "wash the machine and clean the cab" -> two clauses (split on "and" before a job verb)
+    r"|,?\s+and\s+(?=(?:wash|clean|check|inspect|do|replace|repair|remove|install|tighten)\b)",
+    re.IGNORECASE,
+)
+_CAB_ITEMS = ("floor mats", "mats", "glass", "windows", "windshield", "seat", "dash", "controls", "joysticks")
+
+
+def _split_clauses(text: str) -> list[str]:
+    return [c.strip(" ,") for c in _SENTENCE_SPLIT_RE.split(text or "") if c and c.strip(" ,")]
+
+
+def _has(text: str, words: tuple[str, ...]) -> bool:
+    return any(w in text for w in words)
+
+
+_TRAILING_FILLER = {"FOR", "ANY", "THE", "AND", "OR", "OF", "TO", "A", "AN", "WITH"}
+
+
+def _phrase_from(clause: str, starters: tuple[str, ...], max_words: int) -> str | None:
+    """Words from the first starter found (in priority order) onwards,
+    e.g. "check the tracks, rollers and hoses"."""
+    lowered = clause.lower()
+    for starter in starters:
+        pos = lowered.find(starter)
+        if pos >= 0:
+            words = _shorten_to_concise_phrase(clause[pos:], max_words=max_words).split()
+            while words and words[-1] in _TRAILING_FILLER:
+                words.pop()
+            return " ".join(words) or None
+    return None
+
+
+def _detect_job_lines(text: str) -> list[dict[str, Any]]:
+    """Split a technician's conversation into separate job lines (one per requested job).
+
+    Each line has job_type, title, customer_complaint, cause and correct (ALL CAPS).
+    Lines are ordered by where the job is first mentioned.
+    """
+    clauses = _split_clauses(text)
+    found: dict[str, dict[str, Any]] = {}
+
+    def add(job_type: str, index: int, line: dict[str, Any]) -> None:
+        if job_type not in found:
+            found[job_type] = {"job_type": job_type, "_index": index, **line}
+
+    for idx, clause in enumerate(clauses):
+        low = clause.lower()
+        is_cab = "cab" in low
+
+        if is_cab and _has(low, ("clean", "dirty", "wipe", "vacuum", "mats", "glass", "wash")):
+            items = [i for i in _CAB_ITEMS if i in low]
+            if "floor mats" in items and "mats" in items:
+                items.remove("mats")
+            detail = " AND ".join(i.upper() for i in items)
+            add("cab_cleaning", idx, {
+                "title": "CAB INTERIOR CLEANING",
+                "customer_complaint": "CAB INTERIOR DIRTY",
+                "cause": None,
+                "correct": f"CLEAN CAB {detail}".strip() if detail else "CLEAN CAB INTERIOR",
+            })
+
+        if "track" in low and _has(low, ("remov", "replace", "install")):
+            add("track_service", idx, {
+                "title": "SKID STEER TRACK REMOVAL",
+                "customer_complaint": "SKID STEER TRACK REMOVAL NEEDED",
+                "cause": None,
+                "correct": "SKID STEER TRACK REMOVAL",
+            })
+        elif not is_cab and _has(low, ("mud", "wash", "clean", "debris", "dirty")):
+            add("machine_wash", idx, {
+                "title": "EQUIPMENT CLEANING & WASH",
+                "customer_complaint": "MUD AND DEBRIS BUILDUP",
+                "cause": None,
+                "correct": "WASH AND CLEAN MACHINE",
+            })
+
+        if _has(low, ("inspect", "walk-around", "walk around", "walkaround", "check ")):
+            scope = _phrase_from(clause, ("check ", "inspect"), max_words=MAX_CORRECT_WORDS)
+            add("inspection", idx, {
+                "title": "WALK-AROUND INSPECTION",
+                "customer_complaint": "MACHINE INSPECTION REQUESTED",
+                "cause": None,
+                "correct": scope or "PERFORM WALK-AROUND INSPECTION",
+            })
+
+        if not is_cab and _has(low, ("leak", "seepage", "crack", "broken", "worn", "loose", "damaged")) and _has(
+            low, ("repair", "replace", "fix", "tighten", "torque", "needs", "need")
+        ):
+            add("repair", idx, {
+                "title": _shorten_to_concise_phrase(clause, max_words=5) + " REPAIR",
+                "customer_complaint": _shorten_to_concise_phrase(clause, max_words=7),
+                "cause": None,
+                "correct": _phrase_from(clause, ("repair", "replace", "fix", "tighten", "torque"), 6),
+            })
+
+    # A cause is attached to the job whose clauses state it (mud -> wash, worn track -> track).
+    cause_map = {
+        "machine_wash": ("mud", "debris", "buildup", "built up"),
+        "track_service": ("worn", "crack", "broken", "damaged", "loose"),
+        "repair": ("leak", "seepage", "crack", "broken", "worn", "loose", "damaged"),
+    }
+    for job_type, keywords in cause_map.items():
+        if job_type in found:
+            sentence = _sentence_with_keyword(text, keywords)
+            if sentence and "cab" not in sentence.lower():
+                found[job_type]["cause"] = _shorten_to_concise_phrase(sentence, max_words=6)
+
+    lines = sorted(found.values(), key=lambda line: line.pop("_index"))
+    return lines[:MAX_JOB_LINES]
+
+
 def _deterministic_extract(text: str) -> dict[str, Any]:
     clean_text = _strip_urls_and_placeholders(text).strip()
     lowered = clean_text.lower()
@@ -311,6 +426,16 @@ def _deterministic_extract(text: str) -> dict[str, Any]:
     if any(k in lowered for k in CORRECTION_KEYWORDS):
         correction = short_job
 
+    job_lines = _detect_job_lines(clean_text)
+    if not job_lines:
+        job_lines = [{
+            "job_type": "general",
+            "title": short_job,
+            "customer_complaint": complaint,
+            "cause": cause,
+            "correct": correction,
+        }]
+
     return {
         "make": make,
         "model": model,
@@ -319,6 +444,7 @@ def _deterministic_extract(text: str) -> dict[str, Any]:
         "customer_complaint": complaint,
         "cause": cause,
         "correct": correction,
+        "job_lines": job_lines,
     }
 
 
@@ -339,9 +465,14 @@ def _call_gemini_multimodal(
         f'  "workorder_title": "short job/issue title in ALL CAPS <= {MAX_WO_TITLE_LEN} chars; DO NOT include make or model",\n'
         '  "customer_complaint": "short complaint/problem statement ONLY (not the full conversation/transcript) in ALL CAPS",\n'
         '  "cause": "short root cause in ALL CAPS only if found/stated, otherwise null",\n'
-        '  "correct": "short repair/removal/cleaning action in ALL CAPS only if stated/known, otherwise null"\n'
+        '  "correct": "short repair/removal/cleaning action in ALL CAPS only if stated/known, otherwise null",\n'
+        '  "job_lines": [ one object PER SEPARATE JOB the technician asks for (e.g. wash machine, inspection, clean cab), '
+        'in the order mentioned: { "job_type": "machine_wash|inspection|cab_cleaning|track_service|repair|general", '
+        '"title": "ALL CAPS short job title", "customer_complaint": "ALL CAPS", "cause": "ALL CAPS or null", '
+        '"correct": "ALL CAPS action or null" } ]\n'
         "}\n"
         "Rules: Keep customer_complaint brief and focused on the issue, not the entire transcript. "
+        "Never merge different jobs into one job line. "
         "Do NOT include make or model in workorder_title. Use null if unknown.\n"
         f"Transcript: {safe_transcript or 'none'}"
     )
@@ -388,6 +519,35 @@ def _call_gemini_multimodal(
 
     parsed = json.loads(content_parts[0]["text"])
     return (parsed if isinstance(parsed, dict) else None), token_info
+
+
+MAX_JOB_TITLE_LEN = 120
+
+
+def _normalize_job_lines(raw_lines: Any) -> list[dict[str, Any]]:
+    """Clean job lines from the LLM or the rules: ALL CAPS, short, numbered, no empty ones."""
+    if not isinstance(raw_lines, list):
+        return []
+    lines: list[dict[str, Any]] = []
+    for raw in raw_lines[:MAX_JOB_LINES]:
+        if not isinstance(raw, dict):
+            continue
+        title = to_all_caps_or_none(raw.get("title"))
+        complaint = to_all_caps_or_none(raw.get("customer_complaint"))
+        if not title and not complaint:
+            continue
+        cause = to_all_caps_or_none(raw.get("cause"))
+        correct = to_all_caps_or_none(raw.get("correct"))
+        job_type = str(raw.get("job_type") or "general").strip().lower() or "general"
+        lines.append({
+            "line_no": len(lines) + 1,
+            "job_type": re.sub(r"[^a-z0-9_]+", "_", job_type),
+            "title": clamp_title(title or complaint, MAX_JOB_TITLE_LEN),
+            "customer_complaint": _shorten_to_concise_phrase(complaint or title, max_words=7),
+            "cause": _shorten_to_concise_phrase(cause, max_words=6) if cause else None,
+            "correct": _shorten_to_concise_phrase(correct, max_words=MAX_CORRECT_WORDS) if correct else None,
+        })
+    return lines
 
 
 def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
@@ -483,6 +643,24 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     if correct_caps:
         correct_caps = _shorten_to_concise_phrase(correct_caps, max_words=6)
 
+    job_lines = _normalize_job_lines(extracted.get("job_lines"))
+    if not job_lines:
+        job_lines = [{
+            "line_no": 1,
+            "job_type": "general",
+            "title": clamp_title(extracted.get("workorder_title") or complaint_caps, MAX_JOB_TITLE_LEN),
+            "customer_complaint": complaint_caps,
+            "cause": cause_caps,
+            "correct": correct_caps,
+        }]
+    if len(job_lines) > 1:
+        # Several jobs in one conversation: the header summarises all of them,
+        # each job keeps its own complaint/cause/correction in job_lines.
+        complaint_caps = "; ".join(line["customer_complaint"] for line in job_lines if line["customer_complaint"])
+        cause_caps = "; ".join(line["cause"] for line in job_lines if line["cause"]) or None
+        correct_caps = "; ".join(line["correct"] for line in job_lines if line["correct"]) or None
+        extracted["workorder_title"] = ", ".join(line["title"] for line in job_lines)
+
     raw_title = workorder.get("title")
     if isinstance(raw_title, str) and _strip_urls_and_placeholders(raw_title.strip()):
         title_caps = clamp_title(redact_pii(raw_title.strip()), MAX_WO_TITLE_LEN)
@@ -506,6 +684,7 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     summary["customer_complaint"] = complaint_caps
     summary["cause"] = cause_caps
     summary["correct"] = correct_caps
+    summary["job_lines"] = job_lines
 
     obs_parts = [f"CUSTOMER COMPLAINT: {complaint_caps}"]
     if cause_caps:
@@ -531,6 +710,7 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
         "customer_complaint": complaint_caps,
         "cause": cause_caps,
         "correct": correct_caps,
+        "job_lines": job_lines,
         "original_source_data": original_source_data,
         "observation_count": len(observations),
     }

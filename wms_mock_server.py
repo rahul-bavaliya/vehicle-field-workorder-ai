@@ -151,6 +151,7 @@ def _process_workorder(payload: dict[str, Any]) -> dict[str, Any]:
         "CUSTOMER COMPLAINT": summary_info.get("customer_complaint"),
         "CAUSE": summary_info.get("cause"),
         "CORRECT": summary_info.get("correct"),
+        "JOB LINES": summary_info.get("job_lines") or [],
         "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
         "workorder": {
             "workorder_id": wo_memory.get("workorder_id"),
