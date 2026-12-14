@@ -42,6 +42,11 @@ class Settings:
         return self.data_dir / "media"
 
     @property
+    def live_dir(self) -> Path:
+        """Live capture sessions: live/<session_id>/{session.json,frames/,audio/}."""
+        return self.data_dir / "live"
+
+    @property
     def payloads_dir(self) -> Path:
         """A copy of every processed capture payload, for audit/debugging."""
         return self.data_dir / "payloads"

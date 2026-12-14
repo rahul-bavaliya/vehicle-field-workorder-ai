@@ -66,6 +66,7 @@ def header(wo: dict[str, Any]) -> dict[str, Any]:
         "CAUSE": derived["cause"],
         "CORRECT": derived["correct"],
         "JOB LINES": wo.get("job_lines") or [],
+        "RECORDINGS": wo.get("recordings") or [],
     }
 
 
@@ -75,14 +76,29 @@ class WorkorderService:
         self.store = store or JsonWorkorderStore(settings.data_dir)
 
     # --- create -----------------------------------------------------------------------
-    def create_from_capture(self, raw_payload: dict[str, Any]) -> dict[str, Any]:
-        """Capture payload (v2, or v1 converted) -> draft work order. Raises InvalidIdError."""
+    def create_from_capture(
+        self,
+        raw_payload: dict[str, Any],
+        live_media: list[dict[str, Any]] | None = None,
+        recordings: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Capture payload (v2, or v1 converted) -> draft work order. Raises InvalidIdError.
+
+        live_media: extra media for the AI only (e.g. a live session's merged audio and key frames),
+        as {"label", "mime_type", "data" (base64)}. It is analysed but not stored on the work order.
+        recordings: references to saved recordings (video, audio, frames), kept on the work order."""
         payload = to_v2(raw_payload)
         validate_id(payload["workorder"].get("workorder_id") or "wo-unknown", "workorder_id")
+        if live_media:
+            payload["live_media"] = live_media
 
         payload = extract_workorder_enrichment(payload)
         saved_images = save_observation_images(payload, self.settings.media_dir)
         wo = self.store.ingest_payload(payload)
+        if recordings:
+            known = {r.get("uri") for r in wo.get("recordings") or []}
+            wo["recordings"] = (wo.get("recordings") or []) + [r for r in recordings if r.get("uri") not in known]
+            self.store.save_workorder_memory(wo)
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         write_json_atomic(self.settings.payloads_dir / f"{wo['workorder_id']}_{stamp}.json", payload)

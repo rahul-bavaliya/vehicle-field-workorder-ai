@@ -26,3 +26,21 @@ class LiveObservationUpdate(BaseModel):
     # findings captured from the glasses/video).
     resolves_obs_ids: list[str] = Field(default_factory=list)
     force_close: bool = False
+
+
+class LiveSessionStart(BaseModel):
+    source: str | None = Field(default="camera", max_length=40)
+    workorder_id: str | None = None
+
+
+class LiveChunkIn(BaseModel):
+    seq: int = Field(ge=0, le=1_000_000)
+    t_sec: float = Field(default=0, ge=0)
+    frame: str | None = None
+    audio: str | None = None
+    video: str | None = None
+    speech_text: str | None = Field(default=None, max_length=5000)
+
+
+class LiveSessionFinish(BaseModel):
+    notes: str | None = Field(default=None, max_length=5000)

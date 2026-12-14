@@ -113,6 +113,8 @@ def payload_has_media(payload: dict[str, Any]) -> bool:
     if any(isinstance(v, str) and v.strip() for v in media.values()):
         return True
     observations = payload.get("observations") if isinstance(payload.get("observations"), list) else []
+    if payload.get("live_media"):
+        return True
     return any(
         isinstance(o, dict) and (o.get("photo_base64") or o.get("media_base64")) for o in observations
     )
@@ -148,6 +150,14 @@ def build_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], li
                 add_part(f"Media from {key.replace('_url', '')} link:", part, f"{key}:{status}")
             else:
                 fetch_statuses.append(f"{key}:{status}")
+
+    for item in payload.get("live_media") or []:
+        if isinstance(item, dict) and item.get("data") and item.get("mime_type"):
+            add_part(
+                str(item.get("label") or "Live session media:"),
+                {"inline_data": {"mime_type": item["mime_type"], "data": item["data"]}},
+                f"live:{item.get('name') or item['mime_type']}",
+            )
 
     observations = payload.get("observations") if isinstance(payload.get("observations"), list) else []
     for obs in observations:

@@ -325,6 +325,8 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     if source != "gemini" and not safe_transcript:
         warnings.append("NO TRANSCRIPT AND NO AI: NOTHING TO EXTRACT JOBS FROM.")
 
+    payload.pop("live_media", None)  # analysed above; too large to keep on the work order
+
     payload["extraction_meta"] = {
         "source": source,
         "model": used_model,
