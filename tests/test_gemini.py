@@ -5,8 +5,8 @@ import urllib.error
 
 import pytest
 
-import extractor
-from extractor import extract_workorder_enrichment
+from app.extraction import gemini, media
+from app.extraction.pipeline import extract_workorder_enrichment
 
 TRANSCRIPT = "Wash the excavator, the tracks are full of mud, and clean the cab."
 
@@ -62,7 +62,7 @@ def ai_on(monkeypatch):
                 raise error
             return _FakeResponse(reply)
 
-        monkeypatch.setattr(extractor.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
         return sent
 
     return install
@@ -131,8 +131,23 @@ def test_ai_can_be_switched_off_even_with_a_key(ai_on, monkeypatch):
 
 def test_oversized_media_is_skipped_not_sent(ai_on, monkeypatch):
     sent = ai_on(_gemini_reply({"job_lines": [{"title": "wash"}]}))
-    monkeypatch.setattr(extractor, "MAX_TOTAL_INLINE_BYTES", 5)
+    monkeypatch.setattr(media, "MAX_TOTAL_INLINE_BYTES", 5)
     meta = extract_workorder_enrichment(_payload())["extraction_meta"]
     assert all("inline_data" not in p for p in sent["body"]["contents"][0]["parts"])
     assert all(s.endswith("skipped_request_size_limit") for s in meta["media_sent"])
     assert meta["media_analyzed"] is False
+
+
+def test_network_error_falls_back_to_rules_with_reason(ai_on):
+    ai_on(error=urllib.error.URLError("Name or service not known"))
+    meta = extract_workorder_enrichment(_payload())["extraction_meta"]
+    assert meta["source"] == "rules"
+    assert meta["fallback_reason"] == "Gemini network error: Name or service not known"
+
+
+def test_invalid_json_answer_falls_back_to_rules_with_reason(ai_on):
+    reply = json.dumps({"candidates": [{"content": {"parts": [{"text": "{not json"}]}}]}).encode()
+    ai_on(reply)
+    meta = extract_workorder_enrichment(_payload())["extraction_meta"]
+    assert meta["source"] == "rules"
+    assert meta["fallback_reason"].startswith("Gemini returned invalid JSON")

@@ -5,10 +5,55 @@ Demo: turn what a technician sees and says (Meta glasses / phone video, photos, 
 ## Flow
 
 1. **Capture** (`capture-ui/index.html`): record or paste the transcript, attach a photo, audio or video (frames are pulled from the video in the browser), or paste media links. Press **Send** to post the payload to `POST /wms/workorders`. If the server can't be reached the payload is queued in the browser and can be retried.
-2. **Extract** (`extractor.py`): pulls MAKE, MODEL, SERIAL NUMBER, WORKORDER TITLE, CUSTOMER COMPLAINT, CAUSE and CORRECT from the transcript and media. When the technician asks for several jobs in one conversation ("wash the machine, do a walk-around inspection, clean the cab"), each job becomes its own entry in `JOB LINES` (job type, title, complaint, cause, correction), and the header fields summarise all of them. With `GEMINI_API_KEY` set it sends the transcript, photos, video and audio to Gemini; otherwise (or if the call fails) it uses deterministic rules on the transcript and says so in the response. PII (emails, phone numbers) is redacted.
-3. **Context memory** (`memory/store.py`): the draft is stored per work order (`memory/workorders/<id>.json`) and per asset (`memory/assets/<id>.json`).
+2. **Extract** (`app/extraction/`): pulls MAKE, MODEL, SERIAL NUMBER, WORKORDER TITLE, CUSTOMER COMPLAINT, CAUSE and CORRECT from the transcript and media. When the technician asks for several jobs in one conversation ("wash the machine, do a walk-around inspection, clean the cab"), each job becomes its own entry in `JOB LINES` (job type, title, complaint, cause, correction), and the header fields summarise all of them. With `GEMINI_API_KEY` set it sends the transcript, photos, video and audio to Gemini; otherwise (or if the call fails) it uses deterministic rules on the transcript and says so in the response. PII (emails, phone numbers) is redacted.
+3. **Context memory** (`app/storage/json_store.py`): the draft is stored per work order (`<data dir>/workorders/<id>.json`) and per asset (`<data dir>/assets/<id>.json`).
 4. **Execute**: `GET /memory/workorders/{id}/briefing` for the pre-job briefing, `POST /memory/workorders/{id}/observations` for live notes (supersede an older observation with `supersedes_obs_id`, resolve earlier ones with `resolves_obs_ids`, clear questions with `resolve_missing_info`).
 5. **Close out**: `GET /memory/workorders/{id}/closeout` shows blockers. Posting `workorder_status: "closed"` is refused (409, status set to `pending_review`) while observations or missing info are still open, unless `force_close` is set. The capture UI resolves the open observations when you close, after you confirm.
+
+## Project layout
+
+```
+app/
+  main.py                 FastAPI app factory (create_app), wires settings + service + routes
+  config.py               settings from env / .env (data dir, AI key)
+  api/
+    routes.py             HTTP endpoints only: parse request, call the service, map errors
+    schemas.py            request models (live observation update)
+  services/
+    workorders.py         use cases: create draft from capture, live update, briefing, closeout
+    media.py              saves photos from a capture into the data dir
+  extraction/
+    pipeline.py           AI first, rules as fallback; fills job lines, asset, missing info
+    gemini.py             Gemini multimodal call (transcript + photo + video + audio)
+    media.py              collects the capture's media for the AI
+    rules.py              rule-based job lines / make / model / serial from the transcript
+    text.py               PII redaction, ALL CAPS, short phrases
+  storage/
+    json_store.py         work order + asset memory as JSON files (atomic writes)
+    ids.py                safe ids for file names
+  schema.py               payload schema v2, v1 conversion, header fields
+  seed.py                 python -m app.seed: copy demo data into the data dir
+capture-ui/index.html     capture page (phone / glasses companion)
+schemas/                  JSON schema of the capture payload
+examples/                 example payload
+seed/demo/                demo work orders and assets (read-only source for app.seed)
+tests/                    pytest
+wms_mock_server.py        shim so the old run command keeps working
+```
+
+## Data
+
+Code and data are separate. All runtime data goes to the data directory, `./data` by default (git-ignored), or wherever `VFW_DATA_DIR` points:
+
+```
+data/
+  workorders/<workorder_id>.json   work order memory
+  assets/<asset_id>.json           asset history
+  media/<workorder_id>/<obs>.jpg   photos from captures (observation media_uri is relative to data/)
+  payloads/<workorder_id>_<time>.json   copy of each processed capture
+```
+
+`python -m app.seed` copies the demo data from `seed/demo/` into it. If you ran an older version, `python -m app.seed --legacy` also copies the work orders it saved in `./memory`; after that you can delete `./memory` and `./received_wms_payloads`.
 
 See `docs/context-memory-design.md` for the memory design and `schemas/workorder_context.schema.json` for the payload.
 
@@ -28,7 +73,7 @@ See `docs/context-memory-design.md` for the memory design and `schemas/workorder
 }
 ```
 
-Extraction adds `job_lines` (one per job: `line_no`, `job_type`, `title`, `customer_complaint`, `cause`, `correct`) and fills in the asset and title. The header CUSTOMER COMPLAINT / CAUSE / CORRECT are derived from the job lines, not stored. Older v1 payloads (`summary` / `context_memory` / `media_inputs`) and work order files saved by older versions are still accepted and converted (`workorder_schema.py`).
+Extraction adds `job_lines` (one per job: `line_no`, `job_type`, `title`, `customer_complaint`, `cause`, `correct`) and fills in the asset and title. The header CUSTOMER COMPLAINT / CAUSE / CORRECT are derived from the job lines, not stored. Older v1 payloads (`summary` / `context_memory` / `media_inputs`) and work order files saved by older versions are still accepted and converted (`app/schema.py`).
 
 Live updates (`POST /memory/workorders/{id}/observations`) take `text` (or the older `observation`), an optional `line_no` with `cause` / `correct` to update one job line, and `serial_number` / `make` / `model` when they are read in the field (this clears the matching `missing_info` entry and moves the work order off the "unknown" asset).
 
@@ -39,7 +84,8 @@ The create response is the ALL CAPS header plus `JOB LINES`, `status`, `missing_
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn wms_mock_server:app --reload --port 8000
+python -m app.seed          # optional: load the demo work orders into ./data
+uvicorn app.main:app --reload --port 8000   # the old "uvicorn wms_mock_server:app" still works
 ```
 
 Open `capture-ui/index.html` in a browser (for a phone on the same network, serve the folder with `python -m http.server 5500 -d capture-ui` and set the endpoint field to `http://<your-computer-ip>:8000/wms/workorders`).
@@ -71,4 +117,13 @@ pip install -r requirements-dev.txt
 pytest -q
 ```
 
-Tests write to a temporary folder and never touch `memory/` or `data/`.
+Tests write to a temporary folder and never touch your data directory.
+
+## Scaling
+
+The demo runs as one process with JSON files on local disk, which is fine for a pilot with a handful of technicians. For many sites and technicians, swap these pieces (the service layer stays the same):
+
+- **Storage:** `JsonWorkorderStore` → a database (e.g. Postgres with JSONB for job lines/observations). Files have no cross-process locking, so two server workers updating the same work order can overwrite each other.
+- **Media:** photos and video go to object storage (S3/GCS) with signed upload URLs instead of base64 inside the JSON request.
+- **AI calls:** run extraction as a background job (queue + worker) and return the draft when ready, with retries and per-key rate limits; Gemini calls take seconds and have quotas.
+- **Security:** add authentication and tenant/site separation, and set `VFW_CORS_ORIGINS` to your real front-end origin(s); today any caller can read or write any work order.

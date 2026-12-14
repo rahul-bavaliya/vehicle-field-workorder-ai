@@ -1,6 +1,7 @@
-import extractor
-from extractor import _deterministic_extract, extract_workorder_enrichment
-from workorder_schema import header_fields
+from app.extraction import gemini, media
+from app.extraction.pipeline import extract_workorder_enrichment
+from app.extraction.rules import extract_with_rules as _deterministic_extract
+from app.schema import header_fields
 
 TRANSCRIPT_135P = (
     "Okay, I'm at the John Deere 135P excavator on the north site. "
@@ -72,8 +73,8 @@ def test_llm_job_lines_are_normalised(monkeypatch):
 
     monkeypatch.setenv("ENABLE_LLM_EXTRACTION", "1")
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
-    monkeypatch.setattr(extractor, "_extract_media_parts", lambda payload: ([], []))
-    monkeypatch.setattr(extractor, "_call_gemini_multimodal", fake_gemini)
+    monkeypatch.setattr(media, "build_media_parts", lambda payload: ([], []))
+    monkeypatch.setattr(gemini, "call_gemini", fake_gemini)
 
     payload = extract_workorder_enrichment(_payload(TRANSCRIPT_135P))
     lines = payload["job_lines"]

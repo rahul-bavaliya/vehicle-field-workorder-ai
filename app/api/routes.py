@@ -1,0 +1,105 @@
+"""HTTP routes. Each one parses the request, calls WorkorderService and maps errors to status codes."""
+import json
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+
+from app.api.schemas import LiveObservationUpdate
+from app.extraction.gemini import llm_settings
+from app.services.workorders import (
+    CloseoutBlocked,
+    InvalidUpdate,
+    ObservationUpdate,
+    WorkorderNotFound,
+    WorkorderService,
+)
+from app.storage.ids import InvalidIdError
+
+router = APIRouter()
+
+
+def _service(request: Request) -> WorkorderService:
+    return request.app.state.workorders
+
+
+def _not_found(workorder_id: str) -> HTTPException:
+    return HTTPException(status_code=404, detail=f"No context memory found for workorder {workorder_id}")
+
+
+@router.get("/")
+def root() -> dict[str, Any]:
+    _, model, disabled_reason = llm_settings()
+    return {
+        "status": "ok",
+        "ai_extraction": {"enabled": disabled_reason is None, "model": model, "reason": disabled_reason},
+        "endpoints": [
+            "POST /wms/workorders",
+            "GET /memory/workorders/{workorder_id}/briefing",
+            "POST /memory/workorders/{workorder_id}/observations",
+            "GET /memory/workorders/{workorder_id}/closeout",
+            "GET /memory/assets/{asset_id}",
+        ],
+    }
+
+
+@router.post("/wms/workorders")
+async def receive_workorder(request: Request):
+    raw_body = await request.body()
+    if not raw_body:
+        raise HTTPException(status_code=400, detail="Request body is empty; expected JSON payload")
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Payload root must be a JSON object")
+
+    # Extraction (AI call, media downloads) and file writes block, so run them off the event loop.
+    try:
+        return await run_in_threadpool(_service(request).create_from_capture, payload)
+    except InvalidIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/memory/workorders/{workorder_id}/briefing")
+def get_briefing(workorder_id: str, request: Request):
+    try:
+        return _service(request).briefing(workorder_id)
+    except WorkorderNotFound as exc:
+        raise _not_found(workorder_id) from exc
+
+
+@router.post("/memory/workorders/{workorder_id}/observations")
+def append_observation(workorder_id: str, update: LiveObservationUpdate, request: Request):
+    try:
+        updated = _service(request).add_observation(workorder_id, ObservationUpdate(**update.model_dump()))
+    except WorkorderNotFound as exc:
+        raise HTTPException(status_code=404, detail=f"Workorder {workorder_id} not found in memory") from exc
+    except InvalidUpdate as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except CloseoutBlocked as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Closeout blocked: resolve open observations and missing_info first, or set force_close=true.",
+                "closeout_report": exc.report,
+            },
+        ) from exc
+    return {"status": "updated", "workorder_memory": updated}
+
+
+@router.get("/memory/workorders/{workorder_id}/closeout")
+def get_closeout(workorder_id: str, request: Request):
+    try:
+        return _service(request).closeout(workorder_id)
+    except WorkorderNotFound as exc:
+        raise _not_found(workorder_id) from exc
+
+
+@router.get("/memory/assets/{asset_id}")
+def get_asset(asset_id: str, request: Request):
+    try:
+        return _service(request).asset(asset_id)
+    except InvalidIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

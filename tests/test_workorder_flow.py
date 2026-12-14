@@ -48,7 +48,7 @@ def test_live_update_stays_on_the_same_asset(client):
     client.post("/memory/workorders/wo-test-1/observations", json={"observation": "checked"})
     asset = client.get("/memory/assets/ABCD12345678").json()
     assert asset["workorder_ids"] == ["wo-test-1"]
-    assert not Path("memory/assets/veh-unknown.json").exists()
+    assert not Path("data/assets/veh-unknown.json").exists()
 
 
 def test_close_is_blocked_while_findings_are_open(client):
@@ -111,7 +111,8 @@ def test_inline_photo_is_saved_inside_data_folder(client):
     assert res.status_code == 200
     saved = res.json()["saved_images"]
     assert len(saved) == 1
-    assert Path(saved[0]).resolve().is_relative_to(Path("data").resolve())
+    assert saved[0].startswith("media/wo-test-1/")
+    assert (Path("data") / saved[0]).resolve().is_relative_to(Path("data/media").resolve())
 
 
 def test_unknown_workorder_returns_404(client):
@@ -150,7 +151,7 @@ def test_old_v1_payload_is_still_accepted(client):
     assert body["missing_info"][:2] == payload["context_memory"]["missing_info"]
     texts = [o["text"] for o in body["observations"]]
     assert texts[0] == "TECHNICIAN REPORTED RHYTHMIC TICKING NOISE AND SLIGHT FLUID SEEPAGE NEAR WATER PUMP"
-    stored = json.loads(Path("memory/workorders/wo-20261209-001.json").read_text())
+    stored = json.loads(Path("data/workorders/wo-20261209-001.json").read_text())
     assert "summary" not in stored and "context_memory" not in stored
     assert stored["schema_version"] == "2.0"
 
@@ -166,8 +167,8 @@ def test_old_stored_workorder_file_is_upgraded_on_read(client):
         "observations": [{"obs_id": "obs-001", "observation": "CUSTOMER COMPLAINT: MUD", "state": "unverified"}],
         "missing_info": [],
     }
-    Path("memory/workorders").mkdir(parents=True, exist_ok=True)
-    Path("memory/workorders/wo-old.json").write_text(json.dumps(old))
+    Path("data/workorders").mkdir(parents=True, exist_ok=True)
+    Path("data/workorders/wo-old.json").write_text(json.dumps(old))
     briefing = client.get("/memory/workorders/wo-old/briefing").json()
     assert briefing["CUSTOMER COMPLAINT"] == "MUD AND DEBRIS BUILDUP"
     assert briefing["JOB LINES"][0]["correct"] == "WASH"
@@ -239,7 +240,7 @@ def test_rahul_transcript_gives_track_and_cab_lines_and_matching_title(client):
 
 
 def test_missing_serial_is_flagged_and_cleared_by_a_live_update(client):
-    from extractor import MISSING_SERIAL
+    from app.extraction import MISSING_SERIAL
 
     body = client.post("/wms/workorders", json=_rahul_payload()).json()
     assert body["SERIAL NUMBER"] is None
@@ -264,7 +265,7 @@ def test_response_is_slim(client):
         assert key not in body
     assert len(body["observations"]) == 2
     assert "photo_base64" not in json.dumps(body)
-    stored = json.loads(Path("memory/workorders/wo-rahul.json").read_text())
+    stored = json.loads(Path("data/workorders/wo-rahul.json").read_text())
     assert "draft_memory" not in stored
     briefing = client.get("/memory/workorders/wo-rahul/briefing").json()
     assert "draft_memory" not in briefing and "original_source_data" not in briefing
@@ -288,15 +289,69 @@ def test_root_reports_ai_status(client, monkeypatch):
 
 
 def test_load_dotenv_does_not_override_real_env(tmp_path, monkeypatch):
-    import wms_mock_server
+    from app.config import load_dotenv
 
     env_file = tmp_path / "test.env"
     env_file.write_text("# comment\nexport VFW_TEST_A='from-file'\nVFW_TEST_B=from-file\n")
     monkeypatch.delenv("VFW_TEST_A", raising=False)
     monkeypatch.setenv("VFW_TEST_B", "from-env")
-    wms_mock_server.load_dotenv(env_file)
+    load_dotenv(env_file)
     import os
 
     assert os.environ["VFW_TEST_A"] == "from-file"
     assert os.environ["VFW_TEST_B"] == "from-env"
     monkeypatch.delenv("VFW_TEST_A", raising=False)
+
+
+def test_data_dir_comes_from_env_and_seed_copies_demo_data(tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.seed import seed
+
+    monkeypatch.setenv("VFW_DATA_DIR", str(tmp_path / "somewhere"))
+    monkeypatch.chdir(tmp_path)
+    settings = get_settings()
+    assert settings.data_dir == tmp_path / "somewhere"
+    assert seed(settings.data_dir) == 12
+    assert seed(settings.data_dir) == 0  # existing files are kept
+    assert (settings.workorders_dir / "wo-1796853269762.json").exists()
+
+
+def test_seeded_demo_workorders_load(tmp_path, client):
+    from app.seed import seed
+
+    seed(Path("data"))
+    for path in sorted(Path("data/workorders").glob("*.json")):
+        wo_id = path.stem
+        assert client.get(f"/memory/workorders/{wo_id}/briefing").status_code == 200
+        assert client.get(f"/memory/workorders/{wo_id}/closeout").status_code == 200
+
+
+def test_runtime_data_is_git_ignored_and_demo_data_lives_in_seed():
+    ignored = (ROOT / ".gitignore").read_text().splitlines()
+    assert "data/" in ignored
+    assert list((ROOT / "seed" / "demo" / "workorders").glob("*.json"))
+
+
+def test_legacy_memory_folder_can_be_imported(tmp_path):
+    from app.seed import seed
+
+    legacy = tmp_path / "memory" / "workorders"
+    legacy.mkdir(parents=True)
+    (legacy / "wo-mine.json").write_text('{"workorder_id": "wo-mine"}')
+    assert seed(tmp_path / "data", source=tmp_path / "memory") == 1
+    assert (tmp_path / "data" / "workorders" / "wo-mine.json").exists()
+
+
+def test_old_run_command_still_works():
+    import wms_mock_server
+
+    assert wms_mock_server.app.title == "Vehicle Field Work Order AI"
+
+
+def test_cors_origins_can_be_restricted(monkeypatch):
+    from app.main import cors_origins
+
+    monkeypatch.delenv("VFW_CORS_ORIGINS", raising=False)
+    assert cors_origins() == ["*"]
+    monkeypatch.setenv("VFW_CORS_ORIGINS", "https://a.example, https://b.example")
+    assert cors_origins() == ["https://a.example", "https://b.example"]

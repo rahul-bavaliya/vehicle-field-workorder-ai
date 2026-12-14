@@ -1,4 +1,4 @@
-from extractor import _deterministic_extract
+from app.extraction.rules import extract_with_rules as _deterministic_extract
 
 
 def test_bobcat_is_not_detected_as_caterpillar():
