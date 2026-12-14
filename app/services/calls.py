@@ -7,6 +7,7 @@ sessions, the work order is built in the background: poll get() until "finished"
 import base64
 import logging
 import threading
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,18 +118,18 @@ class CallService:
         folder.mkdir(parents=True, exist_ok=True)
         target = folder / f"recording.{ext}"
         size = 0
+        too_big = False
         with target.open("wb") as fh:
             while block := stream.read(1 << 20):
                 size += len(block)
                 if size > MAX_CALL_BYTES:
-                    fh.close()
-                    target.unlink(missing_ok=True)
-                    folder.rmdir()
-                    raise InvalidCall(f"Call recording is larger than {MAX_CALL_BYTES // 1_000_000} MB")
+                    too_big = True
+                    break
                 fh.write(block)
-        if not size:
-            target.unlink(missing_ok=True)
-            folder.rmdir()
+        if too_big or not size:
+            shutil.rmtree(folder, ignore_errors=True)
+            if too_big:
+                raise InvalidCall(f"Call recording is larger than {MAX_CALL_BYTES // 1_000_000} MB")
             raise InvalidCall("The call recording is empty")
 
         call = {

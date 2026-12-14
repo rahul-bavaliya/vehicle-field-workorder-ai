@@ -128,6 +128,13 @@ def _image_type(raw: bytes) -> tuple[str, str]:
     raise InvalidChunk("frame must be a JPEG, PNG or WebP image")
 
 
+def _db(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return -90.0
+
+
 def noise_summary(chunks: list[dict[str, Any]]) -> dict[str, Any]:
     """How noisy the shop was, from the phone's per-chunk sound levels: a note for the AI and a
     warning for the technician when a good part of the recording was hard to hear."""
@@ -136,7 +143,7 @@ def noise_summary(chunks: list[dict[str, Any]]) -> dict[str, Any]:
         return {"stats": None, "context": None, "warnings": []}
     noisy = [lv for lv in levels if lv.get("level") in ("noisy", "too_noisy")]
     too_noisy = [lv for lv in levels if lv.get("level") == "too_noisy"]
-    floors = sorted(float(lv.get("noise_db") or -90) for lv in levels)
+    floors = sorted(_db(lv.get("noise_db")) for lv in levels)
     stats = {
         "chunks_measured": len(levels),
         "noisy_pct": round(100 * len(noisy) / len(levels)),
