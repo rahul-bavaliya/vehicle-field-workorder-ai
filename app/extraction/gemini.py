@@ -20,6 +20,8 @@ GEMINI_PROMPT = (
     "- Listen to the audio and read the transcript for the jobs the technician asks for.\n"
     "- Look at every photo, frame and clip: read decals, badges and the serial/PIN plate for make, "
     "model and serial number; note visible condition (mud, damage, leaks, wear) as evidence.\n"
+    "- Watch every video in full, including what is said in it (a linked YouTube video too). When "
+    "the transcript is short, the video decides the jobs, causes and corrections.\n"
     "- Create ONE job line PER SEPARATE JOB requested (e.g. wash the machine, inspect it, clean "
     "the cab). Never merge different jobs. Add a job only for work that was asked for or is "
     "clearly needed from what is visible, and say so in its cause.\n"
@@ -31,7 +33,8 @@ GEMINI_PROMPT = (
     '  "job_lines": [ { "job_type": "machine_wash|inspection|cab_cleaning|track_service|repair|general", '
     '"title": "short job title, no make/model", "customer_complaint": "short problem statement", '
     '"cause": "short cause or null", "correct": "short action to perform or null" } ],\n'
-    '  "missing_info": [ "what the technician still needs to confirm or capture" ],\n'
+    '  "missing_info": [ "what the technician still needs to confirm or capture for the jobs; '
+    'not make, model or serial" ],\n'
     '  "evidence": [ { "source": "transcript|audio|photo|video", "finding": "what it showed" } ]\n'
     "}\n"
     "Use null when unknown; never guess a serial number.\n"

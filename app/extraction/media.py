@@ -18,6 +18,25 @@ def _is_safe_http_url(url: str) -> bool:
 def _is_youtube_url(url: str) -> bool:
     return bool(re.search(r"(?:youtube\.com|youtu\.be)", url or "", re.IGNORECASE))
 
+_YOUTUBE_ID_RE = re.compile(
+    r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+    re.IGNORECASE,
+)
+
+
+def youtube_watch_url(url: str) -> str | None:
+    """Canonical https://www.youtube.com/watch?v=ID for any YouTube link form, else None."""
+    match = _YOUTUBE_ID_RE.search(url or "")
+    return f"https://www.youtube.com/watch?v={match.group(1)}" if match else None
+
+
+def is_link_part(part: dict[str, Any]) -> bool:
+    return "file_data" in part
+
+
+def is_media_part(part: dict[str, Any]) -> bool:
+    return "inline_data" in part or "file_data" in part
+
 def _guess_mime_from_url(url: str, default_mime: str) -> str:
     lower = url.lower().split("?", 1)[0]
     ext_map = {
@@ -51,7 +70,11 @@ def _fetch_remote_media_part(
     if not _is_safe_http_url(url):
         return None, f"{url}:invalid_url_scheme"
     if _is_youtube_url(url):
-        return None, f"{url}:youtube_page_not_direct_stream"
+        # Gemini reads public YouTube videos itself: pass the link, don't download it.
+        watch_url = youtube_watch_url(url)
+        if not watch_url:
+            return None, f"{url}:youtube_link_without_video_id"
+        return {"file_data": {"file_uri": watch_url}}, f"{url}:youtube_link_sent_to_gemini"
     try:
         req = urllib.request.Request(
             url.strip(),
@@ -77,6 +100,8 @@ def _fetch_remote_media_part(
                     "data": base64.b64encode(raw_bytes).decode("ascii"),
                 }
             }
+            if not mime.startswith(("image/", "video/", "audio/")):
+                return None, f"{url}:non_media_content_type({mime})"
             return part, f"{url}:fetched({mime},{len(raw_bytes)}_bytes)"
     except Exception as exc:
         return None, f"{url}:fetch_failed({type(exc).__name__})"
@@ -101,7 +126,7 @@ def build_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], li
 
     def add_part(label: str, part: dict[str, Any], status: str) -> None:
         nonlocal total_bytes
-        size = len(part["inline_data"]["data"]) * 3 // 4
+        size = len(part["inline_data"]["data"]) * 3 // 4 if "inline_data" in part else 0
         if total_bytes + size > MAX_TOTAL_INLINE_BYTES:
             fetch_statuses.append(f"{status}:skipped_request_size_limit")
             return
