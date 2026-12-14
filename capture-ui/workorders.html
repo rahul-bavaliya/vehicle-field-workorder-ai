@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Work Orders</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 16px; background: #f5f7fa; color: #111; }
+    .card { background: #fff; border-radius: 12px; padding: 14px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+    h2 { margin: 0 0 8px; }
+    label { display: block; font-size: 13px; font-weight: 600; margin-top: 10px; }
+    input, select, button { box-sizing: border-box; margin-top: 4px; padding: 8px; border-radius: 8px; border: 1px solid #ccc; font-size: 15px; }
+    button { background: #1a56db; color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    .hint { font-size: 12px; color: #4b5563; margin-top: 4px; }
+    .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+    .wo { border-top: 1px solid #e5e7eb; padding: 10px 0; }
+    .wo:first-child { border-top: none; }
+    .title { font-weight: 600; }
+    .meta { font-size: 13px; color: #374151; margin-top: 2px; }
+    .badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 6px; background: #e5e7eb; margin-right: 4px; }
+    .badge.ok { background: #d1fae5; color: #065f46; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
+    .links a { margin-right: 12px; font-size: 14px; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+    .stat { background: #f3f4f6; border-radius: 8px; padding: 8px; }
+    .stat b { display: block; font-size: 20px; }
+  </style>
+</head>
+<body>
+  <h2>Work Orders</h2>
+
+  <div class="card">
+    <div class="row">
+      <div><label for="statusSel">Status</label>
+        <select id="statusSel">
+          <option value="">All</option>
+          <option value="draft">draft</option>
+          <option value="pending_review">pending_review</option>
+          <option value="in_progress">in_progress</option>
+          <option value="closed">closed</option>
+        </select></div>
+      <div style="flex:1;min-width:200px"><label for="serverUrl">Server</label><input id="serverUrl" style="width:100%" /></div>
+      <button type="button" id="refreshBtn">Refresh</button>
+    </div>
+    <div class="hint"><a href="live">● New live capture</a> · <a href="capture">Upload files / links</a></div>
+  </div>
+
+  <div class="card">
+    <b>Field test: how often the AI was right</b>
+    <div class="hint">From work orders a technician has reviewed on the phone.</div>
+    <div class="stats" id="stats"></div>
+  </div>
+
+  <div class="card" id="list">Loading…</div>
+
+  <script src="ui/common.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $("serverUrl").value = VFW.serverDefault;
+    const server = () => $("serverUrl").value.trim().replace(/\/+$/, "");
+
+    function el(tag, attrs = {}, text = "") {
+      const node = document.createElement(tag);
+      Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function renderStats(rows) {
+      const reviewed = rows.filter(r => r.review);
+      const sum = (key) => reviewed.reduce((n, r) => n + (r.review[key] || 0), 0);
+      const kept = sum("job_lines_kept"), added = sum("job_lines_added"), removed = sum("job_lines_removed");
+      const edited = sum("job_lines_edited");
+      const assetFixes = reviewed.filter(r => (r.review.asset_fields_changed || []).length).length;
+      const aiLines = kept + removed;
+      const stats = [
+        ["Work orders", rows.length],
+        ["Reviewed", reviewed.length],
+        ["AI job lines kept", aiLines ? `${Math.round(100 * kept / aiLines)}%` : "–"],
+        ["Kept unchanged", kept ? `${Math.round(100 * (kept - edited) / kept)}%` : "–"],
+        ["Lines the AI missed", added],
+        ["Lines removed", removed],
+        ["Asset corrected", reviewed.length ? `${assetFixes} of ${reviewed.length}` : "–"],
+      ];
+      $("stats").replaceChildren(...stats.map(([label, value]) => {
+        const box = el("div", { class: "stat" });
+        box.appendChild(el("b", {}, String(value)));
+        box.appendChild(document.createTextNode(label));
+        return box;
+      }));
+    }
+
+    function renderRow(wo) {
+      const row = el("div", { class: "wo" });
+      row.appendChild(el("div", { class: "title" }, `${wo["WORKORDER TITLE"] || "(no title)"}`));
+      const meta = el("div", { class: "meta" });
+      [
+        [wo.status, wo.status === "pending_review" || wo.status === "closed" ? "ok" : ""],
+        [wo.reviewed ? "reviewed" : "not reviewed", wo.reviewed ? "ok" : "warn"],
+        [wo.ai_source === "gemini" ? "AI" : "rules", ""],
+        ...(wo.missing_info ? [[`${wo.missing_info} to confirm`, "warn"]] : []),
+      ].forEach(([text, cls]) => meta.appendChild(el("span", { class: `badge ${cls}` }, text)));
+      meta.appendChild(document.createTextNode(
+        ` ${wo["WORKORDER ID"]} · ${wo.MAKE || "?"} ${wo.MODEL || ""} · S/N ${wo["SERIAL NUMBER"] || "?"} · ` +
+        `${wo.job_lines} job line(s) · ${wo.drafted_at ? new Date(wo.drafted_at).toLocaleString() : ""}`));
+      row.appendChild(meta);
+
+      const links = el("div", { class: "links" });
+      (wo.RECORDINGS || []).filter(r => r.kind !== "frames").forEach(r => {
+        const label = r.kind === "video" ? `▶ Video${r.part > 1 ? " part " + r.part : ""}` : "♪ Audio";
+        links.appendChild(el("a", { href: VFW.withCode(server() + r.url), target: "_blank" }, label));
+      });
+      const id = encodeURIComponent(wo["WORKORDER ID"]);
+      links.appendChild(el("a", { href: VFW.withCode(`${server()}/memory/workorders/${id}/briefing`), target: "_blank" }, "Details (JSON)"));
+      links.appendChild(el("a", { href: VFW.withCode(`${server()}/memory/workorders/${id}/closeout`), target: "_blank" }, "Closeout check"));
+      row.appendChild(links);
+      return row;
+    }
+
+    async function load() {
+      const status = $("statusSel").value;
+      $("list").textContent = "Loading…";
+      try {
+        const res = await fetch(`${server()}/memory/workorders?limit=500${status ? "&status=" + status : ""}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.json()).detail || ""}`);
+        const rows = (await res.json()).workorders;
+        renderStats(rows);
+        $("list").replaceChildren(...(rows.length ? rows.map(renderRow) : [el("div", {}, "No work orders yet.")]));
+      } catch (err) {
+        $("list").textContent = `Could not load work orders: ${err.message}`;
+      }
+    }
+
+    $("refreshBtn").addEventListener("click", load);
+    $("statusSel").addEventListener("change", load);
+    VFW.accessBox(server).then(load);
+  </script>
+</body>
+</html>

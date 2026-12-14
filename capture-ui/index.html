@@ -25,7 +25,7 @@
 </head>
 <body>
   <h2>Field Capture (Upload File or Paste Link)</h2>
-  <p class="hint">Want to stream from the camera instead? <a href="live">Open live capture →</a></p>
+  <p class="hint">Want to stream from the camera instead? <a href="live">Open live capture →</a> · <a href="workorders">All work orders →</a></p>
 
   <div class="card">
     <label for="videoMode">1. Video — Upload File or Link</label>
@@ -119,6 +119,7 @@
     <pre id="execOutput"></pre>
   </div>
 
+  <script src="ui/common.js"></script>
   <script>
     const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
 
@@ -393,6 +394,8 @@
     if (location.protocol.startsWith("http") && location.pathname.replace(/\/+$/, "").endsWith("/capture")) {
       document.getElementById("endpointUrl").value = location.origin + "/wms/workorders";
     }
+
+    if (window.VFW) VFW.accessBox(() => baseServerUrl());
 
     function baseServerUrl() {
       const endpoint = document.getElementById("endpointUrl").value.trim();

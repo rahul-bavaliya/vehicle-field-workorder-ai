@@ -19,6 +19,7 @@ app/
   api/
     routes.py             HTTP endpoints only: parse request, call the service, map errors
     live_routes.py        live capture session endpoints (/live/sessions)
+    access.py             optional access code (VFW_ACCESS_CODE)
     schemas.py            request models (live observation update, live sessions)
   services/
     workorders.py         use cases: create draft from capture, live update, briefing, closeout
@@ -36,7 +37,9 @@ app/
   schema.py               payload schema v2, v1 conversion, header fields
   seed.py                 python -m app.seed: copy demo data into the data dir
 capture-ui/index.html     capture page: upload files or paste links (served at /capture)
-capture-ui/live.html      live capture page: camera, virtual camera or shared tab (served at /live)
+capture-ui/live.html      live capture page: camera, virtual camera or shared tab, resume, review (served at /live)
+capture-ui/workorders.html  work order list with recordings and AI accuracy (served at /workorders)
+capture-ui/common.js      server address + access code shared by the pages
 schemas/                  JSON schema of the capture payload
 examples/                 example payload
 seed/demo/                demo work orders and assets (read-only source for app.seed)
@@ -116,6 +119,25 @@ The AI gets the session audio, plus the video itself when audio and video togeth
 
 API: `POST /live/sessions` → `POST /live/sessions/{id}/chunks` (`seq`, `t_sec`, `frame`, `audio`, `video`, `speech_text`; a resent `seq` is ignored) → `POST /live/sessions/{id}/finish` (optional `notes`). `GET /live/sessions/{id}` shows progress and the result.
 
+### Field test checklist
+
+**Server (Codespaces)**
+1. `git pull`, then set Codespaces secrets (or `.env`): `GEMINI_API_KEY` (required: without it the AI does not watch or listen to anything) and `VFW_ACCESS_CODE` (any phrase; the public URL is otherwise open to anyone who has it).
+2. Start the server: `uvicorn app.main:app --host 0.0.0.0 --port 8000`. Check `GET /`: `ai_extraction.enabled` must be `true` and `access_code_required` `true`.
+3. In the Ports tab make port 8000 **Public** and copy its https address. Keep the codespace running during the test (it stops after the idle timeout; data in `./data` survives a stop but not deleting the codespace, so download `data/` after the test).
+
+**Each technician's phone (Android, Chrome)**
+1. Open `https://<codespace>-8000.app.github.dev/live`, enter the access code once, allow camera and microphone. Add it to the home screen.
+2. Captions are off by default on Android (they can mute the recording); the AI listens to the recorded audio.
+3. Keep the screen on and the page open while recording. If the signal drops, chunks are kept on the phone and sent when it's back; if the page closes, reopen it and choose **Send & build WO** or **Continue recording**.
+4. After **Finish**, wait for the work order (a long walkaround can take a minute), then fix anything wrong in **Review & correct** and tap **Confirm work order**.
+
+**What to capture:** say each job out loud ("wash the machine", "inspect the boom hoses", "clean the cab"), say or show the serial/PIN plate and the model decal, and point the camera at anything wrong while you describe it.
+
+**After the test:** `/workorders` lists every work order with its recordings and shows how often the AI was right (job lines kept, missed, removed, asset corrected), measured from the technicians' reviews. Each reviewed work order keeps the AI's original draft in `ai_draft` and the differences in `review`.
+
+**Long walkarounds:** finishing runs in the background and the page waits for it. Recordings too large for one AI request are uploaded with the Gemini Files API, so the whole video is analysed; if that upload fails the AI gets the audio and 16 stills and the work order says so.
+
 ### AI extraction (photo, video, audio and transcript)
 
 With a Gemini API key set, every capture sends the transcript **and** all media to Gemini: photos, video frames and clips, audio recordings, and linked media URLs (up to ~18 MB per request). Gemini reads decals and the serial/PIN plate, listens to the audio, and returns the job lines, make/model/serial, what still needs confirming, and the evidence it used. Without a key, or if the call fails, the built-in rules use the transcript only, and the response says so in `extraction.fallback_reason` and `extraction.warnings` (the capture page shows this too).
@@ -144,5 +166,5 @@ The demo runs as one process with JSON files on local disk, which is fine for a 
 
 - **Storage:** `JsonWorkorderStore` → a database (e.g. Postgres with JSONB for job lines/observations). Files have no cross-process locking, so two server workers updating the same work order can overwrite each other.
 - **Media:** photos and video go to object storage (S3/GCS) with signed upload URLs instead of base64 inside the JSON request.
-- **AI calls:** run extraction as a background job (queue + worker) and return the draft when ready, with retries and per-key rate limits; Gemini calls take seconds and have quotas.
-- **Security:** add authentication and tenant/site separation, and set `VFW_CORS_ORIGINS` to your real front-end origin(s); today any caller can read or write any work order.
+- **AI calls:** live sessions already build the work order in a background thread; at scale use a job queue and workers with retries and per-key rate limits (Gemini calls take seconds to minutes and have quotas).
+- **Security:** `VFW_ACCESS_CODE` is one shared code for a field test. For production add per-user authentication and tenant/site separation, and set `VFW_CORS_ORIGINS` to your real front-end origin(s).

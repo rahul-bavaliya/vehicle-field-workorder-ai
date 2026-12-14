@@ -4,6 +4,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.access import require_access_code
 from app.api.live_routes import router as live_router
 from app.api.routes import router
 from app.config import Settings, get_settings
@@ -25,6 +26,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         folder.mkdir(parents=True, exist_ok=True)
 
     app = FastAPI(title="Vehicle Field Work Order AI")
+    # Added first so it runs inside CORS: a 401 still carries the CORS headers.
+    app.middleware("http")(require_access_code)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=cors_origins(),

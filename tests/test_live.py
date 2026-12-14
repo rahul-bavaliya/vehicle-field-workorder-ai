@@ -143,7 +143,7 @@ def test_capture_pages_are_served(client):
     live = client.get("/live")
     assert live.status_code == 200 and "Live Capture" in live.text
     assert client.get("/capture").status_code == 200
-    assert client.get("/").json()["pages"] == {"capture": "/capture", "live": "/live"}
+    assert client.get("/").json()["pages"] == {"capture": "/capture", "live": "/live", "workorders": "/workorders"}
 
 
 def test_live_page_script_parses():

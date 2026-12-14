@@ -290,6 +290,31 @@ class WorkorderService:
         }
 
     # --- read models ---------------------------------------------------------------------
+    def list(self, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        rows = []
+        for wo in self.store.list_workorders():
+            if status and wo.get("status") != status:
+                continue
+            asset = wo.get("asset") or {}
+            rows.append({
+                "WORKORDER ID": wo["workorder_id"],
+                "WORKORDER TITLE": wo.get("title"),
+                "MAKE": asset.get("make"),
+                "MODEL": asset.get("model"),
+                "SERIAL NUMBER": asset.get("serial_number"),
+                "status": wo.get("status"),
+                "drafted_at": wo.get("workorder_draft_timestamp"),
+                "job_lines": len(wo.get("job_lines") or []),
+                "missing_info": len(wo.get("missing_info") or []),
+                "ai_source": (wo.get("extraction_meta") or {}).get("source"),
+                "reviewed": bool(wo.get("review")),
+                "review": wo.get("review"),
+                "RECORDINGS": wo.get("recordings") or [],
+            })
+            if len(rows) >= limit:
+                break
+        return rows
+
     def briefing(self, workorder_id: str) -> dict[str, Any]:
         wo = self.store.get_workorder_memory(workorder_id)
         if not wo:
