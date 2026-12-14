@@ -1,5 +1,6 @@
 import base64
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,9 +10,32 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import AliasChoices, BaseModel, Field
 
-from extractor import extract_workorder_enrichment, redact_pii, to_all_caps_or_none
+from extractor import (
+    MISSING_MAKE_MODEL,
+    MISSING_SERIAL,
+    extract_workorder_enrichment,
+    llm_settings,
+    redact_pii,
+    to_all_caps_or_none,
+)
 from memory.store import ContextMemoryStore, InvalidIdError, slugify_id, validate_id
 from workorder_schema import SCHEMA_VERSION, to_v2
+
+def load_dotenv(path: Path = Path(".env")) -> None:
+    """Read KEY=VALUE lines from .env into the environment (real env vars win).
+    Lets GEMINI_API_KEY live in an untracked .env file locally or in Codespaces."""
+    if not path.is_file():
+        return
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().removeprefix("export ").strip()
+        os.environ.setdefault(key, value.strip().strip("'\""))
+
+
+load_dotenv()
 
 app = FastAPI(title="WMS Mock Receiver & Context Memory")
 
@@ -41,6 +65,10 @@ class LiveObservationUpdate(BaseModel):
     line_no: int | None = Field(default=None, ge=1)
     cause: str | None = None
     correct: str | None = None
+    # Asset details read in the field (e.g. the serial plate once the mud is washed off).
+    serial_number: str | None = None
+    make: str | None = None
+    model: str | None = None
     state: str = Field(default="in_progress", pattern="^(unverified|in_progress|resolved|superseded)$")
     supersedes_obs_id: str | None = None
     media_uri: str | None = None
@@ -95,10 +123,20 @@ def save_observation_images(payload: dict[str, Any]) -> list[str]:
     return saved_paths
 
 
+def _ai_status() -> dict[str, Any]:
+    _, model, disabled_reason = llm_settings()
+    return {
+        "enabled": disabled_reason is None,
+        "model": model,
+        "reason": disabled_reason,
+    }
+
+
 @app.get("/")
 def root():
     return {
         "status": "ok",
+        "ai_extraction": _ai_status(),
         "endpoints": [
             "POST /wms/workorders",
             "GET /memory/workorders/{workorder_id}/briefing",
@@ -144,22 +182,12 @@ def _process_workorder(raw_payload: dict[str, Any]) -> dict[str, Any]:
 
     return {
         **store.header(wo_memory),
-        "schema_version": SCHEMA_VERSION,
-        "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
-        "workorder": {
-            "workorder_id": wo_memory.get("workorder_id"),
-            "status": wo_memory.get("status"),
-            "title": wo_memory.get("title"),
-            "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
-            "original_source_data": wo_memory.get("original_source_data") or {},
-        },
-        "draft_memory": wo_memory.get("draft_memory"),
-        "extraction_meta": wo_memory.get("extraction_meta"),
-        "status": "accepted_by_mock_wms",
-        "saved_to": str(out_file),
-        "saved_images": saved_images,
-        "observations": wo_memory.get("observations", []),
+        "status": wo_memory.get("status"),
         "missing_info": wo_memory.get("missing_info", []),
+        "extraction": wo_memory.get("extraction_meta"),
+        "observations": wo_memory.get("observations", []),
+        "saved_images": saved_images,
+        "schema_version": SCHEMA_VERSION,
     }
 
 
@@ -193,6 +221,17 @@ def append_observation(workorder_id: str, update: LiveObservationUpdate):
         if correct_caps:
             target["correct"] = correct_caps
 
+    asset = dict(wo.get("asset") or {"asset_id": wo["asset_id"]})
+    resolved_missing = list(update.resolve_missing_info)
+    for field in ("serial_number", "make", "model"):
+        value = to_all_caps_or_none(getattr(update, field))
+        if value:
+            asset[field] = value
+    if asset.get("serial_number"):
+        resolved_missing.append(MISSING_SERIAL)
+    if asset.get("make") and asset.get("model"):
+        resolved_missing.append(MISSING_MAKE_MODEL)
+
     new_obs = {
         "obs_id": update.obs_id or f"obs-{next_num:03d}",
         "observed_at": now,
@@ -210,13 +249,13 @@ def append_observation(workorder_id: str, update: LiveObservationUpdate):
             "status": update.workorder_status or wo.get("status", "in_progress"),
             "workorder_draft_timestamp": wo.get("workorder_draft_timestamp") or now,
         },
-        "asset": wo.get("asset") or {"asset_id": wo["asset_id"]},
+        "asset": asset,
         "job_lines": job_lines,
         "observations": [new_obs],
         "missing_info": [],
     }
 
-    updated = store.ingest_payload(synthetic_payload, resolved_missing_info=update.resolve_missing_info)
+    updated = store.ingest_payload(synthetic_payload, resolved_missing_info=resolved_missing)
 
     if update.workorder_status == "closed":
         report = store.build_closeout_report(workorder_id)

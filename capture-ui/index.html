@@ -424,7 +424,17 @@
         }
         const jobLines = data["JOB LINES"] || [];
         const jobSummary = jobLines.map(l => `${l.line_no}. ${l.title}`).join("  ");
-        statusText.textContent = `Created (${res.status}): ${data.MAKE || "NULL"} | ${data.MODEL || "NULL"} | ${woId} | ${data["WORKORDER TITLE"] || ""} | ${jobLines.length} job line(s): ${jobSummary}`;
+        const ex = data.extraction || {};
+        const via = ex.source === "gemini"
+          ? `AI (${ex.model})${ex.media_analyzed ? ", media analysed" : ""}`
+          : `built-in rules (${ex.fallback_reason || "AI off"})`;
+        const warnings = (ex.warnings || []).map(w => `\n⚠ ${w}`).join("");
+        const missing = (data.missing_info || []).map(m => `\n• ${m}`).join("");
+        statusText.style.whiteSpace = "pre-line";
+        statusText.textContent =
+          `Created (${res.status}) via ${via}: ${data.MAKE || "NULL"} | ${data.MODEL || "NULL"} | ${woId} | ${data["WORKORDER TITLE"] || ""}` +
+          `\n${jobLines.length} job line(s): ${jobSummary}` +
+          (missing ? `\nStill to confirm:${missing}` : "") + warnings;
         payloadPreview.textContent = JSON.stringify(data, null, 2);
       } catch (err) {
         console.error("Send failed:", err);

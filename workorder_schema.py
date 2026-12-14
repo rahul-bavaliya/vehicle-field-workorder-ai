@@ -110,6 +110,7 @@ def header_fields(job_lines: list[dict[str, Any]]) -> dict[str, str | None]:
 
 def upgrade_stored_workorder(wo: dict[str, Any]) -> dict[str, Any]:
     """Bring a work order memory file saved by the v1 code up to the v2 shape (in memory only)."""
+    wo.pop("draft_memory", None)  # derived data; older files stored a copy
     summary = wo.pop("summary", None)
     if isinstance(summary, dict):
         if not wo.get("job_lines"):
