@@ -98,6 +98,8 @@
         [wo.status, wo.status === "pending_review" || wo.status === "closed" ? "ok" : ""],
         [wo.reviewed ? "reviewed" : "not reviewed", wo.reviewed ? "ok" : "warn"],
         [wo.ai_source === "gemini" ? "AI" : "rules", ""],
+        ...(wo.capture_type === "phone_call" ? [["phone call", ""]] : []),
+        ...(wo.priority === "high" ? [["machine down", "warn"]] : []),
         ...(wo.missing_info ? [[`${wo.missing_info} to confirm`, "warn"]] : []),
       ].forEach(([text, cls]) => meta.appendChild(el("span", { class: `badge ${cls}` }, text)));
       meta.appendChild(document.createTextNode(
@@ -107,7 +109,7 @@
 
       const links = el("div", { class: "links" });
       (wo.RECORDINGS || []).filter(r => r.kind !== "frames").forEach(r => {
-        const label = r.kind === "video" ? `▶ Video${r.part > 1 ? " part " + r.part : ""}` : "♪ Audio";
+        const label = r.kind === "video" ? `▶ Video${r.part > 1 ? " part " + r.part : ""}` : r.kind === "call" ? "☎ Call" : "♪ Audio";
         links.appendChild(el("a", { href: VFW.withCode(server() + r.url), target: "_blank" }, label));
       });
       const id = encodeURIComponent(wo["WORKORDER ID"]);

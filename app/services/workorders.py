@@ -93,6 +93,7 @@ def header(wo: dict[str, Any]) -> dict[str, Any]:
         "CORRECT": derived["correct"],
         "JOB LINES": wo.get("job_lines") or [],
         "RECORDINGS": wo.get("recordings") or [],
+        **({"CALL": wo["call"]} if wo.get("call") else {}),
     }
 
 
@@ -107,20 +108,31 @@ class WorkorderService:
         raw_payload: dict[str, Any],
         live_media: list[dict[str, Any]] | None = None,
         recordings: list[dict[str, Any]] | None = None,
+        capture_context: str | None = None,
+        capture_warnings: list[str] | None = None,
     ) -> dict[str, Any]:
         """Capture payload (v2, or v1 converted) -> draft work order. Raises InvalidIdError.
 
         live_media: extra media for the AI only (e.g. a live session's merged audio and key frames),
         as {"label", "mime_type", "data" (base64)}. It is analysed but not stored on the work order.
-        recordings: references to saved recordings (video, audio, frames), kept on the work order."""
+        recordings: references to saved recordings (video, audio, frames), kept on the work order.
+        capture_context: short note for the AI about the capture (e.g. how noisy the shop was).
+        capture_warnings: warnings to show with the result (e.g. noisy audio)."""
         payload = to_v2(raw_payload)
         validate_id(payload["workorder"].get("workorder_id") or "wo-unknown", "workorder_id")
         if live_media:
             payload["live_media"] = live_media
+        if capture_context:
+            payload["capture_context"] = capture_context
+        if capture_warnings:
+            payload["capture_warnings"] = capture_warnings
 
         payload = extract_workorder_enrichment(payload)
         saved_images = save_observation_images(payload, self.settings.media_dir)
         wo = self.store.ingest_payload(payload)
+        if payload.get("call_details"):
+            wo["call"] = payload["call_details"]
+            self.store.save_workorder_memory(wo)
         if recordings:
             known = {r.get("uri") for r in wo.get("recordings") or []}
             wo["recordings"] = (wo.get("recordings") or []) + [r for r in recordings if r.get("uri") not in known]
@@ -303,6 +315,8 @@ class WorkorderService:
                 "MODEL": asset.get("model"),
                 "SERIAL NUMBER": asset.get("serial_number"),
                 "status": wo.get("status"),
+                "priority": wo.get("priority"),
+                "capture_type": (wo.get("extraction_meta") or {}).get("capture_type") or "field",
                 "drafted_at": wo.get("workorder_draft_timestamp"),
                 "job_lines": len(wo.get("job_lines") or []),
                 "missing_info": len(wo.get("missing_info") or []),

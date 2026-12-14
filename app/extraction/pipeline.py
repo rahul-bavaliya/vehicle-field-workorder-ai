@@ -194,6 +194,8 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
 
     api_key, model, disabled_reason = gemini.llm_settings()
     has_media = media.payload_has_media(payload)
+    capture_type = workorder.get("capture_type")
+    capture_context = payload.get("capture_context") if isinstance(payload.get("capture_context"), str) else None
 
     extracted: dict[str, Any] | None = None
     source = "rules"
@@ -218,6 +220,8 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
                     media_parts=media_parts,
                     api_key=api_key,
                     model=model,
+                    capture_type=capture_type,
+                    context=capture_context,
                 )
             except gemini.LLMError as exc:
                 if not any(media.is_link_part(p) for p in media_parts):
@@ -231,6 +235,8 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
                     media_parts=media_parts,
                     api_key=api_key,
                     model=model,
+                    capture_type=capture_type,
+                    context=capture_context,
                 )
             if llm_data:
                 extracted = llm_data
@@ -284,6 +290,20 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
 
     workorder["title"] = title_caps
     workorder["status"] = workorder.get("status") or "draft"
+
+    # Phone calls: summary, location and urgency (which sets the priority).
+    call = extracted.get("call") if capture_type == "phone_call" and isinstance(extracted.get("call"), dict) else None
+    if call:
+        details = {
+            key: to_all_caps_or_none(redact_pii(str(call.get(key)))) if call.get(key) else None
+            for key in ("summary", "location", "urgency", "requested_date", "unit_number")
+        }
+        payload["call_details"] = details
+        priority = {"DOWN": "high", "SOON": "medium", "ROUTINE": "low"}.get(details.get("urgency") or "")
+        if priority:
+            workorder["priority"] = priority
+        if details.get("unit_number") and not asset.get("unit_number"):
+            asset["unit_number"] = details["unit_number"]
     workorder["workorder_draft_timestamp"] = now_iso
 
     payload["job_lines"] = job_lines
@@ -320,12 +340,21 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
             + "). THE WORK ORDER IS BASED ON THE TRANSCRIPT ONLY."
         )
     warnings.extend(link_warnings)
+    warnings.extend(str(w).upper() for w in payload.pop("capture_warnings", None) or [] if w)
+    audio_quality = str(extracted.get("audio_quality") or "").strip().lower() or None
+    if audio_quality not in ("good", "noisy", "unusable"):
+        audio_quality = None
+    if audio_quality == "noisy":
+        warnings.append("THE AUDIO WAS NOISY: CHECK EVERY JOB LINE AND NUMBER BEFORE CONFIRMING.")
+    elif audio_quality == "unusable":
+        warnings.append("THE SPEECH COULD NOT BE UNDERSTOOD: RECORD AGAIN CLOSER TO THE PHONE OR TYPE THE JOBS.")
     if source == "gemini":
         warnings.extend(_unusable_link_warnings(fetch_statuses))
     if source != "gemini" and not safe_transcript:
         warnings.append("NO TRANSCRIPT AND NO AI: NOTHING TO EXTRACT JOBS FROM.")
 
     payload.pop("live_media", None)  # analysed above; too large to keep on the work order
+    payload.pop("capture_context", None)
 
     payload["extraction_meta"] = {
         "source": source,
@@ -336,6 +365,8 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
         "evidence": evidence,
         "warnings": warnings,
         "token": token_usage,
+        "audio_quality": audio_quality,
+        "capture_type": capture_type or "field",
     }
 
     return payload

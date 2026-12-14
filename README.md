@@ -19,12 +19,14 @@ app/
   api/
     routes.py             HTTP endpoints only: parse request, call the service, map errors
     live_routes.py        live capture session endpoints (/live/sessions)
+    call_routes.py        phone call recording upload (/calls)
     access.py             optional access code (VFW_ACCESS_CODE)
     schemas.py            request models (live observation update, live sessions)
   services/
     workorders.py         use cases: create draft from capture, live update, briefing, closeout
     media.py              saves photos from a capture into the data dir
-    live.py               live capture sessions: store chunks, merge audio, pick key frames, build the WO
+    live.py               live capture sessions: store chunks, merge audio, pick key frames, noise stats, build the WO
+    calls.py              phone call recordings: save the file, build the WO from the conversation
   extraction/
     pipeline.py           AI first, rules as fallback; fills job lines, asset, missing info
     gemini.py             Gemini multimodal call (transcript + photo + video + audio)
@@ -57,6 +59,8 @@ data/
   assets/<asset_id>.json           asset history
   media/<workorder_id>/<obs>.jpg   photos from captures (observation media_uri is relative to data/)
   payloads/<workorder_id>_<time>.json   copy of each processed capture
+  live/<session_id>/               live sessions: recording.webm, session_audio.wav, frames/, session.json
+  calls/<call_id>/                 phone calls: recording.<ext>, call.json
 ```
 
 `python -m app.seed` copies the demo data from `seed/demo/` into it. If you ran an older version, `python -m app.seed --legacy` also copies the work orders it saved in `./memory`; after that you can delete `./memory` and `./received_wms_payloads`.
@@ -119,6 +123,29 @@ The AI gets the session audio, plus the video itself when audio and video togeth
 
 API: `POST /live/sessions` → `POST /live/sessions/{id}/chunks` (`seq`, `t_sec`, `frame`, `audio`, `video`, `speech_text`; a resent `seq` is ignored) → `POST /live/sessions/{id}/finish` (optional `notes`). `GET /live/sessions/{id}` shows progress and the result.
 
+### Noisy shops
+
+Repair shops are loud (impact wrenches, compressors, radios, other bays). The system handles it in three places:
+
+1. **On the phone:** the microphone is opened with the browser's noise suppression, echo cancellation and auto gain. A level meter on `/live` shows the background noise and tells the technician live when it is too loud ("Noisy shop: speak up, hold the phone closer, say serial numbers twice"). Each chunk sends its measured noise level (`audio_level`: `noise_db`, `speech_db`, `level`).
+2. **On the server:** the noise levels are summed up per session (`noise` on `GET /live/sessions/{id}`: share of noisy / too noisy chunks, median background dBFS). When the shop was noisy, the AI is told so and asked not to guess unclear words or numbers; when it was too noisy, the work order carries a warning to check every line.
+3. **In the AI:** the prompt tells Gemini to ignore machines and other people's conversations, to add a missing info entry instead of guessing a serial or a number, and to rate the audio (`audio_quality`: good, noisy, unusable, in `extraction_meta`). Noisy or unusable audio adds a warning to the work order.
+
+Best results: a headset or a clip-on (lavalier) mic on the technician, which helps far more than any software filter, and the technician reviewing the draft in **Review & correct**.
+
+### Work orders from phone call recordings
+
+A customer calling the shop ("my excavator is leaking hydraulic oil at the Main St site, it's down") can become a draft work order:
+
+- On `/live`, use **Or: a phone call recording**: pick the file (MP3, M4A, WAV, AAC, OGG, FLAC, WebM, MP4; up to 300 MB), add notes if you like, upload. The page shows upload progress and waits for the work order, then the same Review & correct form.
+- API: `POST /calls?filename=<name>&notes=<text>` with the raw file as the body (`Content-Type` = the audio type). Returns `call_id`; poll `GET /calls/{id}` until `status` is `finished`. `GET /calls/{id}/recording` plays it back, `POST /calls/{id}/retry` retries a failed one.
+
+The AI tells the customer and the shop apart, turns the customer's complaints into job lines (cause left empty unless known, correct = the next step such as DIAGNOSE), and adds a `CALL` block: summary, location, urgency (DOWN, SOON, ROUTINE) and requested date. Urgency sets the priority (DOWN = high). Phone numbers and emails are left out. The recording is linked in `RECORDINGS` (kind `call`). Calls up to about 14 MB go inline; longer ones use the Gemini Files API. Without `GEMINI_API_KEY` only the typed notes are used.
+
+Most call recorders (and Android's built-in recorder) save M4A or MP3, which work. AMR / 3GP are not supported by the AI: convert them to MP3 first. Recording calls needs the other person's consent in many places: say "this call is recorded" at the start.
+
+Live calls (the AI listening while the call happens, e.g. through Twilio) are a later step, once the shop's phone system is known.
+
 ### Field test checklist
 
 **Server (Codespaces)**
@@ -131,6 +158,8 @@ API: `POST /live/sessions` → `POST /live/sessions/{id}/chunks` (`seq`, `t_sec`
 2. Captions are off by default on Android (they can mute the recording); the AI listens to the recorded audio.
 3. Keep the screen on and the page open while recording. If the signal drops, chunks are kept on the phone and sent when it's back; if the page closes, reopen it and choose **Send & build WO** or **Continue recording**.
 4. After **Finish**, wait for the work order (a long walkaround can take a minute), then fix anything wrong in **Review & correct** and tap **Confirm work order**.
+
+**Noise:** watch the level meter; if it says too noisy, step away from the running machine or use a headset mic.
 
 **What to capture:** say each job out loud ("wash the machine", "inspect the boom hoses", "clean the cab"), say or show the serial/PIN plate and the model decal, and point the camera at anything wrong while you describe it.
 

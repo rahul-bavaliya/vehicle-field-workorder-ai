@@ -24,6 +24,10 @@ GEMINI_PROMPT = (
     "model and serial number; note visible condition (mud, damage, leaks, wear) as evidence.\n"
     "- Watch every video in full, including what is said in it (a linked YouTube video too). When "
     "the transcript is short, the video decides the jobs, causes and corrections.\n"
+    "- The audio is usually recorded in a working repair shop. Ignore background noise "
+    "(compressors, impact wrenches, engines, radios) and other people's conversations: only the "
+    "technician's own instructions create jobs. If a word or number is unclear (serial, part, "
+    "hours), do NOT guess: leave it null and add a missing_info entry saying what was unclear.\n"
     "- Create ONE job line PER SEPARATE JOB requested (e.g. wash the machine, inspect it, clean "
     "the cab). Never merge different jobs. Add a job only for work that was asked for or is "
     "clearly needed from what is visible, and say so in its cause.\n"
@@ -37,9 +41,25 @@ GEMINI_PROMPT = (
     '"cause": "short cause or null", "correct": "short action to perform or null" } ],\n'
     '  "missing_info": [ "what the technician still needs to confirm or capture for the jobs; '
     'not make, model or serial" ],\n'
-    '  "evidence": [ { "source": "transcript|audio|photo|video", "finding": "what it showed" } ]\n'
+    '  "evidence": [ { "source": "transcript|audio|photo|video", "finding": "what it showed" } ],\n'
+    '  "audio_quality": "good|noisy|unusable (how well the speech could be understood; null if no audio)"\n'
     "}\n"
     "Use null when unknown; never guess a serial number.\n"
+)
+
+# Added when the capture is a recorded phone call instead of a technician at the machine.
+PHONE_CALL_PROMPT = (
+    "\nTHIS CAPTURE IS A RECORDED PHONE CALL between a customer and a service advisor (not a "
+    "technician at the machine). Tell the speakers apart. Job lines come from what the CUSTOMER "
+    "reports or asks for; the advisor's suggestions count only if the customer agrees. Nobody has "
+    "inspected the machine yet: put the customer's words in customer_complaint, set cause to null "
+    "unless the customer clearly knows it, and make correct the next step (e.g. DIAGNOSE HYDRAULIC "
+    "LEAK). Also return these extra keys:\n"
+    '  "call": { "summary": "2-3 sentence summary of the call", "location": "where the machine is, '
+    'or null", "urgency": "down|soon|routine (down = machine not working / customer waiting)", '
+    '"requested_date": "when the customer wants it done, or null", "unit_number": "fleet/unit '
+    'number if said, or null" }\n'
+    "Do not include phone numbers, emails or addresses of people.\n"
 )
 
 def _response_text(raw: dict[str, Any]) -> str | None:
@@ -55,9 +75,16 @@ def call_gemini(
     media_parts: list[dict[str, Any]],
     api_key: str,
     model: str,
+    capture_type: str | None = None,
+    context: str | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, int | None]]:
+    """capture_type "phone_call" switches to the call instructions; context is a short note
+    about the capture (e.g. how noisy the shop was) added before the transcript."""
+    prompt = GEMINI_PROMPT + (PHONE_CALL_PROMPT if capture_type == "phone_call" else "")
+    if context:
+        prompt += f"Capture notes: {context}\n"
     parts: list[dict[str, Any]] = [
-        {"text": GEMINI_PROMPT + f"Transcript: {safe_transcript or 'none (use the audio and images)'}"}
+        {"text": prompt + f"Transcript: {safe_transcript or 'none (use the audio and images)'}"}
     ]
     parts.extend(media_parts)
 

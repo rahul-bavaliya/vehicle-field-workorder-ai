@@ -33,12 +33,19 @@ class LiveSessionStart(BaseModel):
     workorder_id: str | None = None
 
 
+class AudioLevelIn(BaseModel):
+    noise_db: float = Field(ge=-120, le=10)
+    speech_db: float = Field(ge=-120, le=10)
+    level: str = Field(pattern="^(ok|noisy|too_noisy)$")
+
+
 class LiveChunkIn(BaseModel):
     seq: int = Field(ge=0, le=1_000_000)
     t_sec: float = Field(default=0, ge=0)
     frame: str | None = None
     audio: str | None = None
     video: str | None = None
+    audio_level: AudioLevelIn | None = None
     speech_text: str | None = Field(default=None, max_length=5000)
 
 

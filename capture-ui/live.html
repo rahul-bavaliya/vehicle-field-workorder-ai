@@ -22,6 +22,9 @@
     .stats { display: flex; gap: 12px; flex-wrap: wrap; font-size: 14px; margin-top: 8px; }
     .stats b { font-variant-numeric: tabular-nums; }
     .rec { color: #b91c1c; font-weight: 700; }
+    .meter { height: 10px; background: #e5e7eb; border-radius: 5px; overflow: hidden; margin-top: 8px; }
+    .meter > div { height: 100%; width: 0; background: #16a34a; transition: width .15s; }
+    #noiseState { font-size: 13px; margin-top: 4px; }
     #captions { min-height: 2.5em; font-size: 14px; background: #f3f4f6; border-radius: 8px; padding: 8px; margin-top: 8px; }
     #result { white-space: pre-line; }
     .review-line { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; margin-top: 8px; }
@@ -87,10 +90,22 @@
       <span>Waiting <b id="pendingCount">0</b></span>
       <span>Audio <b id="audioSecs">0</b> s</span>
     </div>
+    <div class="meter"><div id="levelBar"></div></div>
+    <div id="noiseState" class="hint">Sound level appears here while recording.</div>
     <div id="captions" class="hint">Captions appear here while you talk.</div>
 
     <label for="notesInput">Typed notes (optional, added to the transcript)</label>
     <textarea id="notesInput" rows="2" placeholder="e.g. Customer says the AC blows warm"></textarea>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 4px;">Or: a phone call recording</h3>
+    <div class="hint">Customer called the shop? Upload the call (MP3, M4A, WAV, AAC, OGG, FLAC). The AI tells the
+      customer and the advisor apart and drafts the work order; the recording is linked on it.</div>
+    <input id="callFile" type="file" accept="audio/*,video/*,.m4a,.mp3,.wav,.aac,.ogg,.flac" />
+    <input id="callNotes" placeholder="Notes (optional), e.g. unit 17, customer waiting" />
+    <button type="button" id="callBtn">⇪ Upload call & build WO</button>
+    <div id="callState" class="hint"></div>
   </div>
 
   <div class="card">
@@ -117,6 +132,8 @@
   <script src="ui/common.js"></script>
   <script>
     const TARGET_RATE = 16000;
+    // Shop noise: let the browser clean up the microphone (the tab's own audio is left as is).
+    const MIC_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
     const FRAME_MAX_W = 960;
 
     const $ = (id) => document.getElementById(id);
@@ -251,14 +268,14 @@
       if ($("sourceSel").value === "tab") {
         if (!navigator.mediaDevices.getDisplayMedia) throw new Error("This browser can't share a tab. Use desktop Chrome or Edge.");
         const display = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 5 }, audio: true });
-        const mic = useMic ? await navigator.mediaDevices.getUserMedia({ audio: true }) : null;
+        const mic = useMic ? await navigator.mediaDevices.getUserMedia({ audio: MIC_CONSTRAINTS }) : null;
         return { video: display, audioStreams: [display, mic].filter(s => s && s.getAudioTracks().length) };
       }
       const deviceId = $("cameraSel").value;
       const video = deviceId
         ? { deviceId: { exact: deviceId }, width: { ideal: 1280 } }
         : { facingMode: { ideal: "environment" }, width: { ideal: 1280 } };
-      const cam = await navigator.mediaDevices.getUserMedia({ video, audio: useMic });
+      const cam = await navigator.mediaDevices.getUserMedia({ video, audio: useMic ? MIC_CONSTRAINTS : false });
       return { video: cam, audioStreams: cam.getAudioTracks().length ? [cam] : [] };
     }
 
@@ -278,6 +295,7 @@
       processor.connect(mute);
       mute.connect(audioCtx.destination);
       processor.onaudioprocess = (e) => {
+        noise.add(e.inputBuffer.getChannelData(0));
         if (running) pcmBuffers.push(new Float32Array(e.inputBuffer.getChannelData(0)));
       };
     }
@@ -398,6 +416,47 @@
     }
 
     // ---- streaming ---------------------------------------------------------------
+    // ---- noise meter ------------------------------------------------------------------
+    // Loudness of each ~0.1 s block in dBFS. Over the last ~10 s, the quiet blocks (10th
+    // percentile) are the background noise and the loud ones (90th) are speech.
+    const noise = (() => {
+      let levels = [], chunkLevels = [], lastUi = 0;
+      const pct = (arr, p) => { const a = [...arr].sort((x, y) => x - y); return a.length ? a[Math.floor(p * (a.length - 1))] : -90; };
+      function add(samples) {
+        let sum = 0;
+        for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+        const db = Math.max(-90, 20 * Math.log10(Math.sqrt(sum / samples.length) || 1e-9));
+        levels.push(db); chunkLevels.push(db);
+        if (levels.length > 120) levels.shift();
+        const now = performance.now();
+        if (now - lastUi > 250) { lastUi = now; render(db); }
+      }
+      function assess(arr) {
+        const floor = pct(arr, 0.1), speech = pct(arr, 0.9);
+        const level = floor > -28 || speech - floor < 6 ? "too_noisy" : floor > -40 || speech - floor < 12 ? "noisy" : "ok";
+        return { noise_db: Math.round(floor), speech_db: Math.round(speech), level };
+      }
+      function render(db) {
+        $("levelBar").style.width = `${Math.min(100, Math.max(0, (db + 70) * 1.6))}%`;
+        if (levels.length < 20) return;
+        const a = assess(levels);
+        const el = $("noiseState");
+        if (a.level === "too_noisy") {
+          $("levelBar").style.background = "#dc2626";
+          el.textContent = "⚠ Too noisy: your voice doesn't stand out. Move closer to the phone, face away from the noise, or use a headset.";
+        } else if (a.level === "noisy") {
+          $("levelBar").style.background = "#d97706";
+          el.textContent = "Noisy shop: speak up and keep the phone close. Say serial numbers twice.";
+        } else {
+          $("levelBar").style.background = "#16a34a";
+          el.textContent = "✓ Sound level OK";
+        }
+      }
+      // Summary of the audio since the last chunk, sent with it.
+      function takeChunk() { const a = chunkLevels.length >= 10 ? assess(chunkLevels) : null; chunkLevels = []; return a; }
+      return { add, takeChunk, reset: () => { levels = []; chunkLevels = []; } };
+    })();
+
     function updateStats() {
       $("sentCount").textContent = sentCount;
       $("pendingCount").textContent = pending.length;
@@ -410,6 +469,7 @@
         t_sec: Math.round((Date.now() - startedAt) / 100) / 10,
         frame: takeFrame(),
         audio: takeWav(),
+        audio_level: noise.takeChunk(),
         speech_text: speechPending.trim() || null
       };
       speechPending = "";
@@ -635,14 +695,19 @@
       const lines = wo["JOB LINES"] || [];
       const ex = wo.extraction || {};
       const via = ex.source === "gemini"
-        ? `AI (${ex.model})${ex.media_analyzed ? ", video frames and audio analysed" : ""}`
+        ? `AI (${ex.model})${ex.media_analyzed ? (wo.CALL ? ", call audio analysed" : ", video frames and audio analysed") : ""}`
         : `built-in rules from the captions and notes (${ex.fallback_reason || "AI off"})`;
       const missing = (wo.missing_info || []).map(m => `\n• ${m}`).join("");
       const warnings = (ex.warnings || []).map(w => `\n⚠ ${w}`).join("");
+      const from = info && info.chunks != null
+        ? ` from ${info.chunks} chunk(s), ${info.frames} frame(s), ${info.audio_seconds} s of audio` : " from the call recording";
+      const call = wo.CALL
+        ? `\n\nCall: ${wo.CALL.summary || ""}\nUrgency: ${wo.CALL.urgency || "?"} · Location: ${wo.CALL.location || "?"}` +
+          (wo.CALL.requested_date ? ` · Wanted: ${wo.CALL.requested_date}` : "") : "";
       resultEl.textContent =
         `${wo["WORKORDER ID"]}: ${wo["WORKORDER TITLE"] || ""}` +
         `\nMake / model / serial: ${wo.MAKE || "?"} / ${wo.MODEL || "?"} / ${wo["SERIAL NUMBER"] || "?"}` +
-        `\nBuilt by ${via} from ${info.chunks} chunk(s), ${info.frames} frame(s), ${info.audio_seconds} s of audio.` +
+        `\nBuilt by ${via}${from}.` + call +
         `\n\n${lines.length} job line(s):` +
         lines.map(l => `\n${l.line_no}. ${l.title}${l.correct ? ": " + l.correct : ""}`).join("") +
         (missing ? `\n\nStill to confirm:${missing}` : "") + warnings;
@@ -656,7 +721,8 @@
           a.href = VFW.withCode(server + r.url);
           a.target = "_blank";
           const secs = r.duration_sec != null ? `${r.duration_sec} s, ` : "";
-          a.textContent = `${r.kind === "video" ? "▶ Video" + (r.part > 1 ? " part " + r.part : "") : "♪ Audio"} (${secs}${(r.bytes / 1e6).toFixed(1)} MB)`;
+          const name = r.kind === "video" ? "▶ Video" + (r.part > 1 ? " part " + r.part : "") : r.kind === "call" ? "☎ Call recording" : "♪ Audio";
+          a.textContent = `${name} (${secs}${(r.bytes / 1e6).toFixed(1)} MB)`;
           box.appendChild(document.createElement("br"));
           box.appendChild(a);
         });
@@ -765,6 +831,56 @@
       }
     });
     $("rvReviewer").value = localStorage.getItem("vfw_reviewer") || "";
+
+    // ---- phone call recording upload ------------------------------------------------
+    function uploadWithProgress(url, file, onProgress) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url);
+        xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+        if (VFW.code()) xhr.setRequestHeader("X-Access-Code", VFW.code());
+        xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+        xhr.onload = () => {
+          let data;
+          try { data = JSON.parse(xhr.responseText); } catch { data = { detail: xhr.responseText }; }
+          if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+          else reject(new Error(`HTTP ${xhr.status}: ${typeof data.detail === "string" ? data.detail : xhr.responseText}`));
+        };
+        xhr.onerror = () => reject(new Error("network error"));
+        xhr.send(file);
+      });
+    }
+
+    $("callBtn").addEventListener("click", async () => {
+      const file = $("callFile").files?.[0];
+      if (!file) { $("callState").textContent = "Choose the call recording first."; return; }
+      $("callBtn").disabled = true;
+      $("reviewBox").style.display = "none";
+      resultJsonEl.style.display = "none";
+      try {
+        const params = new URLSearchParams({ filename: file.name });
+        if ($("callNotes").value.trim()) params.set("notes", $("callNotes").value.trim());
+        let info = await uploadWithProgress(api(`/calls?${params}`), file, (f) => {
+          $("callState").textContent = `Uploading ${(file.size / 1e6).toFixed(1)} MB… ${Math.round(f * 100)}%`;
+        });
+        $("callState").textContent = "Building the work order from the call… (long calls can take a few minutes)";
+        const deadline = Date.now() + 20 * 60 * 1000;
+        while (info.status === "processing" && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 3000));
+          try {
+            const res = await fetch(api(`/calls/${encodeURIComponent(info.call_id)}`));
+            if (res.ok) info = await res.json();
+          } catch { /* keep polling */ }
+        }
+        if (info.status !== "finished") throw new Error(info.error || "still building; check All work orders in a few minutes");
+        $("callState").textContent = "✓ Done";
+        showResult(info.workorder, null);
+      } catch (err) {
+        $("callState").textContent = `Call upload failed: ${err.message}`;
+      } finally {
+        $("callBtn").disabled = false;
+      }
+    });
   </script>
 </body>
 </html>

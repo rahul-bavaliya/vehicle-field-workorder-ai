@@ -48,6 +48,11 @@ class Settings:
         return self.data_dir / "live"
 
     @property
+    def calls_dir(self) -> Path:
+        """Phone call recordings: calls/<call_id>/{call.json,recording.*}."""
+        return self.data_dir / "calls"
+
+    @property
     def payloads_dir(self) -> Path:
         """A copy of every processed capture payload, for audit/debugging."""
         return self.data_dir / "payloads"
