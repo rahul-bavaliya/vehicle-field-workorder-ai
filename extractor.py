@@ -2,11 +2,15 @@ import base64
 import json
 import os
 import re
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
 MAX_WO_TITLE_LEN = 200
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+MISSING_SERIAL = "SERIAL NUMBER NOT CAPTURED: READ THE SERIAL/PIN PLATE"
+MISSING_MAKE_MODEL = "MAKE/MODEL NOT IDENTIFIED: CAPTURE THE MODEL DECAL"
 MAX_INLINE_MEDIA_BYTES = 15_000_000
 
 PII_PATTERNS = [
@@ -188,11 +192,38 @@ def _fetch_remote_media_part(
         return None, f"{url}:fetch_failed({type(exc).__name__})"
 
 
+MAX_TOTAL_INLINE_BYTES = 18_000_000  # keep the whole Gemini request under its inline size limit
+
+
+def payload_has_media(payload: dict[str, Any]) -> bool:
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    if any(isinstance(v, str) and v.strip() for v in media.values()):
+        return True
+    observations = payload.get("observations") if isinstance(payload.get("observations"), list) else []
+    return any(
+        isinstance(o, dict) and (o.get("photo_base64") or o.get("media_base64")) for o in observations
+    )
+
+
 def _extract_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Media for Gemini: linked photo/audio/video, inline photos, video frames and clips, audio.
+    Each media part is preceded by a short label so the model knows what it is looking at."""
     media_parts: list[dict[str, Any]] = []
     fetch_statuses: list[str] = []
-    media_inputs = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    total_bytes = 0
 
+    def add_part(label: str, part: dict[str, Any], status: str) -> None:
+        nonlocal total_bytes
+        size = len(part["inline_data"]["data"]) * 3 // 4
+        if total_bytes + size > MAX_TOTAL_INLINE_BYTES:
+            fetch_statuses.append(f"{status}:skipped_request_size_limit")
+            return
+        total_bytes += size
+        media_parts.append({"text": label})
+        media_parts.append(part)
+        fetch_statuses.append(status)
+
+    media_inputs = payload.get("media") if isinstance(payload.get("media"), dict) else {}
     for key, prefix, fallback_mime in (
         ("image_url", "image/", "image/jpeg"),
         ("audio_url", "audio/", "audio/mp3"),
@@ -201,35 +232,25 @@ def _extract_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]],
         link = media_inputs.get(key)
         if isinstance(link, str) and link.strip():
             part, status = _fetch_remote_media_part(link.strip(), prefix, fallback_mime)
-            fetch_statuses.append(f"{key}:{status}")
             if part:
-                media_parts.append(part)
+                add_part(f"Media from {key.replace('_url', '')} link:", part, f"{key}:{status}")
+            else:
+                fetch_statuses.append(f"{key}:{status}")
 
     observations = payload.get("observations") if isinstance(payload.get("observations"), list) else []
     for obs in observations:
         if not isinstance(obs, dict):
             continue
+        obs_id = obs.get("obs_id", "obs")
         for b64_key, fallback_mime in (("media_base64", "application/octet-stream"), ("photo_base64", "image/jpeg")):
             raw_b64 = obs.get(b64_key)
             if not isinstance(raw_b64, str) or not raw_b64.strip():
                 continue
             match = DATA_URL_RE.match(raw_b64.strip())
-            if match:
-                media_parts.append({
-                    "inline_data": {
-                        "mime_type": match.group("mime"),
-                        "data": match.group("b64"),
-                    }
-                })
-                fetch_statuses.append(f"{obs.get('obs_id', 'obs')}:inline({match.group('mime')})")
-            else:
-                media_parts.append({
-                    "inline_data": {
-                        "mime_type": fallback_mime,
-                        "data": raw_b64.strip(),
-                    }
-                })
-                fetch_statuses.append(f"{obs.get('obs_id', 'obs')}:inline({fallback_mime})")
+            mime = match.group("mime") if match else fallback_mime
+            data = match.group("b64") if match else raw_b64.strip()
+            label = f"Media {obs_id} ({obs.get('source_type') or 'unknown'}): {obs.get('text') or ''}".strip()
+            add_part(label, {"inline_data": {"mime_type": mime, "data": data}}, f"{obs_id}:inline({mime})")
 
     return media_parts, fetch_statuses
 
@@ -269,6 +290,8 @@ _SENTENCE_SPLIT_RE = re.compile(
     r"|,?\s+and\s+(?=(?:wash|clean|check|inspect|do|replace|repair|remove|install|tighten)\b)",
     re.IGNORECASE,
 )
+_WASH_WORDS = ("mud", "wash", "clean", "debris", "dirty")
+_WASH_AREAS = ("tracks", "undercarriage", "bucket", "boom", "engine bay", "radiator")
 _CAB_ITEMS = ("floor mats", "mats", "glass", "windows", "windshield", "seat", "dash", "controls", "joysticks")
 
 
@@ -306,13 +329,19 @@ def _detect_job_lines(text: str) -> list[dict[str, Any]]:
     clauses = _split_clauses(text)
     found: dict[str, dict[str, Any]] = {}
 
-    def add(job_type: str, index: int, line: dict[str, Any]) -> None:
+    def add(job_type: str, index: int, line: dict[str, Any], words: tuple[str, ...] = ()) -> None:
         if job_type not in found:
-            found[job_type] = {"job_type": job_type, "_index": index, **line}
+            # Order by clause, then by where in the clause the job is mentioned.
+            positions = [clauses[index].lower().find(w) for w in words if w in clauses[index].lower()]
+            found[job_type] = {"job_type": job_type, "_index": (index, min(positions, default=0)), **line}
 
+    wash_areas: list[str] = []
     for idx, clause in enumerate(clauses):
         low = clause.lower()
         is_cab = "cab" in low
+        # The parts of the clause that are not about the cab, so "mud in the tracks, and the
+        # cab needs cleaning" still yields the machine wash as well as the cab job.
+        non_cab = " ".join(seg for seg in re.split(r",|\band\b", low) if "cab" not in seg)
 
         if is_cab and _has(low, ("clean", "dirty", "wipe", "vacuum", "mats", "glass", "wash")):
             items = [i for i in _CAB_ITEMS if i in low]
@@ -324,7 +353,7 @@ def _detect_job_lines(text: str) -> list[dict[str, Any]]:
                 "customer_complaint": "CAB INTERIOR DIRTY",
                 "cause": None,
                 "correct": f"CLEAN CAB {detail}".strip() if detail else "CLEAN CAB INTERIOR",
-            })
+            }, ("cab",))
 
         if "track" in low and _has(low, ("remov", "replace", "install")):
             add("track_service", idx, {
@@ -333,13 +362,14 @@ def _detect_job_lines(text: str) -> list[dict[str, Any]]:
                 "cause": None,
                 "correct": "SKID STEER TRACK REMOVAL",
             })
-        elif not is_cab and _has(low, ("mud", "wash", "clean", "debris", "dirty")):
+        elif _has(non_cab, _WASH_WORDS):
             add("machine_wash", idx, {
                 "title": "EQUIPMENT CLEANING & WASH",
                 "customer_complaint": "MUD AND DEBRIS BUILDUP",
                 "cause": None,
                 "correct": "WASH AND CLEAN MACHINE",
-            })
+            }, _WASH_WORDS)
+            wash_areas.extend(a for a in _WASH_AREAS if a in non_cab and a not in wash_areas)
 
         if _has(low, ("inspect", "walk-around", "walk around", "walkaround", "check ")):
             scope = _phrase_from(clause, ("check ", "inspect"), max_words=MAX_CORRECT_WORDS)
@@ -366,11 +396,19 @@ def _detect_job_lines(text: str) -> list[dict[str, Any]]:
         "track_service": ("worn", "crack", "broken", "damaged", "loose"),
         "repair": ("leak", "seepage", "crack", "broken", "worn", "loose", "damaged"),
     }
+    segments = [seg.strip() for seg in re.split(r"[.!?;,\n—–]+|\s-\s|\band\b", text) if seg.strip()]
     for job_type, keywords in cause_map.items():
         if job_type in found:
-            sentence = _sentence_with_keyword(text, keywords)
-            if sentence and "cab" not in sentence.lower():
-                found[job_type]["cause"] = _shorten_to_concise_phrase(sentence, max_words=6)
+            segment = next(
+                (seg for seg in segments if "cab" not in seg.lower() and any(k in seg.lower() for k in keywords)),
+                None,
+            )
+            if segment:
+                found[job_type]["cause"] = _shorten_to_concise_phrase(segment, max_words=8)
+
+    if "machine_wash" in found and wash_areas:
+        areas = " AND ".join(a.upper() for a in wash_areas)
+        found["machine_wash"]["correct"] = f"WASH MACHINE & CLEAN {areas}"
 
     lines = sorted(found.values(), key=lambda line: line.pop("_index"))
     return lines[:MAX_JOB_LINES]
@@ -446,36 +484,54 @@ def _deterministic_extract(text: str) -> dict[str, Any]:
     }
 
 
+class LLMError(Exception):
+    """Gemini call failed; the message is safe to show (never contains the API key)."""
+
+
+GEMINI_PROMPT = (
+    "You are a heavy-equipment and vehicle field work order intake assistant. A technician is "
+    "standing at a machine wearing smart glasses or holding a phone. You get what they said "
+    "(transcript and/or audio) and what they see (photos, video frames, video clips).\n"
+    "Analyse ALL of it together:\n"
+    "- Listen to the audio and read the transcript for the jobs the technician asks for.\n"
+    "- Look at every photo, frame and clip: read decals, badges and the serial/PIN plate for make, "
+    "model and serial number; note visible condition (mud, damage, leaks, wear) as evidence.\n"
+    "- Create ONE job line PER SEPARATE JOB requested (e.g. wash the machine, inspect it, clean "
+    "the cab). Never merge different jobs. Add a job only for work that was asked for or is "
+    "clearly needed from what is visible, and say so in its cause.\n"
+    "Return ONLY valid JSON with exactly these keys, all text in ALL CAPS:\n"
+    "{\n"
+    '  "make": "manufacturer or null",\n'
+    '  "model": "model number or null",\n'
+    '  "serial_number": "serial/PIN or null (only if actually read or said)",\n'
+    '  "job_lines": [ { "job_type": "machine_wash|inspection|cab_cleaning|track_service|repair|general", '
+    '"title": "short job title, no make/model", "customer_complaint": "short problem statement", '
+    '"cause": "short cause or null", "correct": "short action to perform or null" } ],\n'
+    '  "missing_info": [ "what the technician still needs to confirm or capture" ],\n'
+    '  "evidence": [ { "source": "transcript|audio|photo|video", "finding": "what it showed" } ]\n'
+    "}\n"
+    "Use null when unknown; never guess a serial number.\n"
+)
+
+
+def _response_text(raw: dict[str, Any]) -> str | None:
+    candidates = raw.get("candidates") or []
+    if not candidates:
+        return None
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    texts = [p["text"] for p in parts if isinstance(p, dict) and "text" in p and not p.get("thought")]
+    return "".join(texts).strip() or None
+
+
 def _call_gemini_multimodal(
     safe_transcript: str,
     media_parts: list[dict[str, Any]],
     api_key: str,
     model: str,
 ) -> tuple[dict[str, Any] | None, dict[str, int | None]]:
-    prompt = (
-        "You are a heavy-equipment and vehicle field workorder intake extractor. "
-        "Analyze the transcript and attached media files/frames/audio. "
-        "Return ONLY valid JSON with these exact keys:\n"
-        "{\n"
-        '  "make": "manufacturer name in ALL CAPS or null",\n'
-        '  "model": "model name/number in ALL CAPS or null",\n'
-        '  "serial_number": "serial number in ALL CAPS or null",\n'
-        f'  "workorder_title": "short job/issue title in ALL CAPS <= {MAX_WO_TITLE_LEN} chars; DO NOT include make or model",\n'
-        '  "customer_complaint": "short complaint/problem statement ONLY (not the full conversation/transcript) in ALL CAPS",\n'
-        '  "cause": "short root cause in ALL CAPS only if found/stated, otherwise null",\n'
-        '  "correct": "short repair/removal/cleaning action in ALL CAPS only if stated/known, otherwise null",\n'
-        '  "job_lines": [ one object PER SEPARATE JOB the technician asks for (e.g. wash machine, inspection, clean cab), '
-        'in the order mentioned: { "job_type": "machine_wash|inspection|cab_cleaning|track_service|repair|general", '
-        '"title": "ALL CAPS short job title", "customer_complaint": "ALL CAPS", "cause": "ALL CAPS or null", '
-        '"correct": "ALL CAPS action or null" } ]\n'
-        "}\n"
-        "Rules: Keep customer_complaint brief and focused on the issue, not the entire transcript. "
-        "Never merge different jobs into one job line. "
-        "Do NOT include make or model in workorder_title. Use null if unknown.\n"
-        f"Transcript: {safe_transcript or 'none'}"
-    )
-
-    parts: list[dict[str, Any]] = [{"text": prompt}]
+    parts: list[dict[str, Any]] = [
+        {"text": GEMINI_PROMPT + f"Transcript: {safe_transcript or 'none (use the audio and images)'}"}
+    ]
     parts.extend(media_parts)
 
     request_body = {
@@ -497,8 +553,15 @@ def _call_gemini_multimodal(
         method="POST",
     )
 
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        raw = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        try:
+            message = json.loads(exc.read().decode("utf-8")).get("error", {}).get("message", "")
+        except Exception:  # noqa: BLE001
+            message = ""
+        raise LLMError(f"Gemini HTTP {exc.code}: {message[:300]}".strip()) from exc
 
     usage = raw.get("usageMetadata") if isinstance(raw.get("usageMetadata"), dict) else {}
     token_info: dict[str, int | None] = {
@@ -508,15 +571,25 @@ def _call_gemini_multimodal(
         "total_tokens": usage.get("totalTokenCount"),
     }
 
-    candidates = raw.get("candidates") or []
-    if not candidates:
-        return None, token_info
-    content_parts = candidates[0].get("content", {}).get("parts") or []
-    if not content_parts or "text" not in content_parts[0]:
-        return None, token_info
-
-    parsed = json.loads(content_parts[0]["text"])
+    text = _response_text(raw)
+    if not text:
+        block = (raw.get("promptFeedback") or {}).get("blockReason")
+        raise LLMError(f"Gemini returned no answer{f' (blocked: {block})' if block else ''}")
+    text = re.sub(r"^```(?:json)?|```$", "", text.strip()).strip()
+    parsed = json.loads(text)
     return (parsed if isinstance(parsed, dict) else None), token_info
+
+
+def llm_settings() -> tuple[str, str, str | None]:
+    """(api_key, model, reason_disabled). The AI path is on whenever GEMINI_API_KEY is set,
+    unless ENABLE_LLM_EXTRACTION=0."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    model = os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    if os.getenv("ENABLE_LLM_EXTRACTION", "").strip() == "0":
+        return api_key, model, "disabled (ENABLE_LLM_EXTRACTION=0)"
+    if not api_key:
+        return api_key, model, "no GEMINI_API_KEY set"
+    return api_key, model, None
 
 
 MAX_JOB_TITLE_LEN = 120
@@ -542,7 +615,7 @@ def _normalize_job_lines(raw_lines: Any) -> list[dict[str, Any]]:
             "job_type": re.sub(r"[^a-z0-9_]+", "_", job_type),
             "title": clamp_title(title or complaint, MAX_JOB_TITLE_LEN),
             "customer_complaint": _shorten_to_concise_phrase(complaint or title, max_words=7),
-            "cause": _shorten_to_concise_phrase(cause, max_words=6) if cause else None,
+            "cause": _shorten_to_concise_phrase(cause, max_words=8) if cause else None,
             "correct": _shorten_to_concise_phrase(correct, max_words=MAX_CORRECT_WORDS) if correct else None,
         })
     return lines
@@ -580,14 +653,15 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     safe_transcript = _strip_urls_and_placeholders(redact_pii(str(raw_transcript).strip()))
     payload["transcript"] = redact_pii(str(raw_transcript).strip())
 
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    enabled = os.getenv("ENABLE_LLM_EXTRACTION", "0").strip() == "1"
-    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
+    api_key, model, disabled_reason = llm_settings()
+    has_media = payload_has_media(payload)
 
     extracted: dict[str, Any] | None = None
-    source = "deterministic_fallback"
+    source = "rules"
     used_model = "deterministic-rules"
+    fallback_reason: str | None = disabled_reason
     fetch_statuses: list[str] = []
+    media_parts: list[dict[str, Any]] = []
     token_usage: dict[str, int | None] = {
         "prompt_tokens": None,
         "candidates_tokens": None,
@@ -595,8 +669,7 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
         "total_tokens": None,
     }
 
-    if enabled and api_key:
-        used_model = model
+    if disabled_reason is None:
         try:
             media_parts, fetch_statuses = _extract_media_parts(payload)
             llm_data, token_usage = _call_gemini_multimodal(
@@ -608,10 +681,13 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
             if llm_data:
                 extracted = llm_data
                 source = "gemini"
+                used_model = model
             else:
-                source = "fallback_after_error:EmptyResponse"
+                fallback_reason = "Gemini returned an empty answer"
+        except LLMError as exc:
+            fallback_reason = str(exc)
         except Exception as exc:  # noqa: BLE001 - any LLM failure must fall back, never 500 the intake
-            source = f"fallback_after_error:{type(exc).__name__}"
+            fallback_reason = f"Gemini call failed: {type(exc).__name__}"
 
     if not extracted:
         extracted = _deterministic_extract(safe_transcript)
@@ -644,10 +720,9 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     raw_title = workorder.get("title")
     if isinstance(raw_title, str) and _strip_urls_and_placeholders(raw_title.strip()):
         title_caps = clamp_title(redact_pii(raw_title.strip()), MAX_WO_TITLE_LEN)
-    elif len(job_lines) > 1:
-        title_caps = clamp_title(", ".join(line["title"] for line in job_lines), MAX_WO_TITLE_LEN)
     else:
-        title_caps = clamp_title(extracted.get("workorder_title") or job_lines[0]["title"], MAX_WO_TITLE_LEN)
+        # The title always names the job lines, so it can never disagree with them.
+        title_caps = clamp_title(", ".join(line["title"] for line in job_lines), MAX_WO_TITLE_LEN)
 
     asset["make"] = make_caps
     asset["model"] = model_caps
@@ -666,11 +741,40 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
             obs["text"] = text.upper() or None
             obs.pop("media_base64", None)
 
+    # What still needs confirming: from the AI, plus any asset identity we could not get.
+    missing = payload.get("missing_info") if isinstance(payload.get("missing_info"), list) else []
+    llm_missing = extracted.get("missing_info") if isinstance(extracted.get("missing_info"), list) else []
+    missing.extend(str(m).strip() for m in llm_missing if isinstance(m, str) and m.strip())
+    if not serial_caps:
+        missing.append(MISSING_SERIAL)
+    if not make_caps or not model_caps:
+        missing.append(MISSING_MAKE_MODEL)
+    payload["missing_info"] = list(dict.fromkeys(missing))
+
+    evidence = [
+        {"source": str(e.get("source") or "").lower() or None, "finding": to_all_caps_or_none(e.get("finding"))}
+        for e in (extracted.get("evidence") or [])
+        if isinstance(e, dict) and e.get("finding")
+    ]
+
+    warnings: list[str] = []
+    if source != "gemini" and has_media:
+        warnings.append(
+            "PHOTO/VIDEO/AUDIO WERE NOT ANALYSED (" + (fallback_reason or "AI unavailable").upper()
+            + "). THE WORK ORDER IS BASED ON THE TRANSCRIPT ONLY."
+        )
+    if source != "gemini" and not safe_transcript:
+        warnings.append("NO TRANSCRIPT AND NO AI: NOTHING TO EXTRACT JOBS FROM.")
+
     payload["extraction_meta"] = {
         "source": source,
         "model": used_model,
+        "fallback_reason": fallback_reason if source != "gemini" else None,
+        "media_analyzed": source == "gemini" and any("inline_data" in p for p in media_parts),
+        "media_sent": fetch_statuses,
+        "evidence": evidence,
+        "warnings": warnings,
         "token": token_usage,
-        "media_fetch": fetch_statuses,
     }
 
     return payload

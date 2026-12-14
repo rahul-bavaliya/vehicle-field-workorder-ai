@@ -114,8 +114,15 @@ class ContextMemoryStore:
         }
         existing["schema_version"] = SCHEMA_VERSION
 
-        # Keep one asset per workorder: live updates must not move it to another asset file.
-        asset_id = slugify_id(existing.get("asset_id"), asset_id)
+        # Keep one asset per workorder: live updates must not move it to another asset file,
+        # except from the "unknown" placeholder once the serial has been read.
+        if existing.get("asset_id") and not (
+            existing["asset_id"] == "veh-unknown" and asset_meta.get("serial_number")
+        ):
+            asset_id = slugify_id(existing.get("asset_id"), asset_id)
+        else:
+            asset_id = slugify_id(asset_meta.get("serial_number"), asset_id)
+        existing["asset_id"] = asset_id
 
         if not isinstance(existing.get("asset"), dict):
             existing["asset"] = {}
@@ -186,20 +193,8 @@ class ContextMemoryStore:
         ]
         existing["updated_at"] = now
 
+        existing.pop("draft_memory", None)  # was a copy of the fields above; derived on read now
         active_obs = [o for o in existing["observations"] if o.get("state") != "superseded"]
-        existing["draft_memory"] = {
-            "workorder_id": wo_id,
-            "draft_timestamp": draft_ts,
-            "make": existing["asset"].get("make"),
-            "model": existing["asset"].get("model"),
-            "serial_number": existing["asset"].get("serial_number"),
-            "workorder_title": existing.get("title"),
-            **header_fields(existing["job_lines"]),
-            "job_lines": existing["job_lines"],
-            "original_source_data": existing.get("original_source_data", {}),
-            "active_observations": active_obs,
-            "missing_info": existing["missing_info"],
-        }
 
         self.save_workorder_memory(existing)
 
@@ -243,16 +238,13 @@ class ContextMemoryStore:
 
         return {
             **self.header(wo),
-            "workorder_draft_timestamp": wo.get("workorder_draft_timestamp"),
-            "transcript": wo.get("transcript"),
-            "original_source_data": wo.get("original_source_data", {}),
-            "draft_memory": wo.get("draft_memory", {}),
-            "extraction_meta": wo.get("extraction_meta", {}),
             "status": wo["status"],
-            "active_observations": active_obs,
+            "transcript": wo.get("transcript"),
             "missing_info": wo.get("missing_info", []),
+            "active_observations": active_obs,
             "superseded_observation_count": len(superseded_obs),
             "prior_workorders_for_asset": [w for w in asset.get("workorder_ids", []) if w != workorder_id],
+            "extraction_meta": wo.get("extraction_meta", {}),
         }
 
     def build_closeout_report(self, workorder_id: str) -> dict[str, Any] | None:
@@ -269,9 +261,7 @@ class ContextMemoryStore:
         ready_to_close = len(open_obs) == 0 and len(missing_info) == 0
         return {
             **self.header(wo),
-            "workorder_draft_timestamp": wo.get("workorder_draft_timestamp"),
-            "original_source_data": wo.get("original_source_data", {}),
-            "draft_memory": wo.get("draft_memory", {}),
+            "status": wo["status"],
             "ready_to_close": ready_to_close,
             "blockers": {
                 "open_observations_count": len(open_obs),

@@ -77,7 +77,6 @@ def test_close_succeeds_when_it_resolves_open_findings(client):
     wo = res.json()["workorder_memory"]
     assert wo["status"] == "closed"
     assert wo["missing_info"] == []
-    assert wo["draft_memory"]["missing_info"] == []
     states = {o["obs_id"]: o["state"] for o in wo["observations"]}
     assert states["obs-001"] == "resolved"
     assert states["obs-002"] == "resolved"
@@ -134,7 +133,7 @@ def test_example_payload_keeps_asset_details_from_wms(client):
     assert body["MODEL"] == "F-150"
     # VIN is used as the serial when nothing else is found.
     assert body["SERIAL NUMBER"] == "1FTFW1E84NFA12345"
-    assert body["missing_info"] == payload["missing_info"]
+    assert body["missing_info"] == payload["missing_info"]  # serial (VIN) and make/model known
     asset = client.get("/memory/assets/veh-unit-104").json()
     assert asset["workorder_ids"] == ["wo-20261209-001"]
     assert asset["make"] == "FORD"
@@ -148,7 +147,7 @@ def test_old_v1_payload_is_still_accepted(client):
     body = res.json()
     assert body["MAKE"] == "FORD"
     assert body["JOB LINES"]
-    assert body["missing_info"] == payload["context_memory"]["missing_info"]
+    assert body["missing_info"][:2] == payload["context_memory"]["missing_info"]
     texts = [o["text"] for o in body["observations"]]
     assert texts[0] == "TECHNICIAN REPORTED RHYTHMIC TICKING NOISE AND SLIGHT FLUID SEEPAGE NEAR WATER PUMP"
     stored = json.loads(Path("memory/workorders/wo-20261209-001.json").read_text())
@@ -203,6 +202,101 @@ def test_job_lines_flow_through_briefing_update_and_closeout(client):
     client.post("/memory/workorders/wo-test-1/observations", json={"observation": "washed"})
     briefing = client.get("/memory/workorders/wo-test-1/briefing").json()
     assert len(briefing["JOB LINES"]) == 3
-    assert len(briefing["draft_memory"]["job_lines"]) == 3
     assert briefing["CUSTOMER COMPLAINT"].count(";") == 2
     assert len(client.get("/memory/workorders/wo-test-1/closeout").json()["JOB LINES"]) == 3
+
+
+RAHUL_TRANSCRIPT = (
+    "Alright, looking at this John Deere 135P excavator right here\u2014heavy mud packed all through the "
+    "tracks and undercarriage, and the cab could use a thorough cleaning too. I want to get the tracks "
+    "cleaned out and the cab cleaned. Log that for me and get it ready for the draft workorder."
+)
+
+
+def _rahul_payload():
+    return {
+        "schema_version": "2.0",
+        "workorder": {"workorder_id": "wo-rahul", "status": "draft", "title": ""},
+        "asset": {"asset_id": None},
+        "transcript": RAHUL_TRANSCRIPT,
+        "observations": [
+            {"obs_id": "obs-001", "source_type": "audio", "text": RAHUL_TRANSCRIPT, "state": "unverified"},
+            {"obs_id": "obs-002", "source_type": "image", "text": "Photo provided for extraction",
+             "photo_base64": "data:image/png;base64,iVBORw0KGgo=", "state": "unverified"},
+        ],
+        "missing_info": [],
+    }
+
+
+def test_rahul_transcript_gives_track_and_cab_lines_and_matching_title(client):
+    body = client.post("/wms/workorders", json=_rahul_payload()).json()
+    lines = body["JOB LINES"]
+    assert [line["job_type"] for line in lines] == ["machine_wash", "cab_cleaning"]
+    assert lines[0]["correct"] == "WASH MACHINE & CLEAN TRACKS AND UNDERCARRIAGE"
+    assert lines[0]["cause"] == "HEAVY MUD PACKED ALL THROUGH THE TRACKS"
+    assert body["WORKORDER TITLE"] == "EQUIPMENT CLEANING & WASH, CAB INTERIOR CLEANING"
+    assert body["CUSTOMER COMPLAINT"] == "MUD AND DEBRIS BUILDUP; CAB INTERIOR DIRTY"
+
+
+def test_missing_serial_is_flagged_and_cleared_by_a_live_update(client):
+    from extractor import MISSING_SERIAL
+
+    body = client.post("/wms/workorders", json=_rahul_payload()).json()
+    assert body["SERIAL NUMBER"] is None
+    assert MISSING_SERIAL in body["missing_info"]
+
+    res = client.post(
+        "/memory/workorders/wo-rahul/observations",
+        json={"text": "Plate readable after wash", "serial_number": "1ff135paasf001983"},
+    )
+    wo = res.json()["workorder_memory"]
+    assert wo["asset"]["serial_number"] == "1FF135PAASF001983"
+    assert MISSING_SERIAL not in wo["missing_info"]
+    # The work order moves from the "unknown" asset to the real machine.
+    assert wo["asset_id"] == "1FF135PAASF001983"
+    briefing = client.get("/memory/workorders/wo-rahul/briefing").json()
+    assert briefing["SERIAL NUMBER"] == "1FF135PAASF001983"
+
+
+def test_response_is_slim(client):
+    body = client.post("/wms/workorders", json=_rahul_payload()).json()
+    for key in ("draft_memory", "original_source_data", "workorder", "saved_to"):
+        assert key not in body
+    assert len(body["observations"]) == 2
+    assert "photo_base64" not in json.dumps(body)
+    stored = json.loads(Path("memory/workorders/wo-rahul.json").read_text())
+    assert "draft_memory" not in stored
+    briefing = client.get("/memory/workorders/wo-rahul/briefing").json()
+    assert "draft_memory" not in briefing and "original_source_data" not in briefing
+
+
+def test_without_ai_the_response_warns_that_the_photo_was_not_analysed(client, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    extraction = client.post("/wms/workorders", json=_rahul_payload()).json()["extraction"]
+    assert extraction["source"] == "rules"
+    assert extraction["fallback_reason"] == "no GEMINI_API_KEY set"
+    assert extraction["media_analyzed"] is False
+    assert any("NOT ANALYSED" in w for w in extraction["warnings"])
+
+
+def test_root_reports_ai_status(client, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert client.get("/").json()["ai_extraction"]["enabled"] is False
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    status = client.get("/").json()["ai_extraction"]
+    assert status["enabled"] is True and status["reason"] is None
+
+
+def test_load_dotenv_does_not_override_real_env(tmp_path, monkeypatch):
+    import wms_mock_server
+
+    env_file = tmp_path / "test.env"
+    env_file.write_text("# comment\nexport VFW_TEST_A='from-file'\nVFW_TEST_B=from-file\n")
+    monkeypatch.delenv("VFW_TEST_A", raising=False)
+    monkeypatch.setenv("VFW_TEST_B", "from-env")
+    wms_mock_server.load_dotenv(env_file)
+    import os
+
+    assert os.environ["VFW_TEST_A"] == "from-file"
+    assert os.environ["VFW_TEST_B"] == "from-env"
+    monkeypatch.delenv("VFW_TEST_A", raising=False)
