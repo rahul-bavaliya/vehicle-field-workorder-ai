@@ -84,6 +84,82 @@ def normalize_job_lines(raw_lines: Any) -> list[dict[str, Any]]:
         })
     return lines
 
+_ASSET_PREFIX = r"(?:(?:MACHINE|EQUIPMENT|ASSET|UNIT|VEHICLE)\s+)?"
+_BARE_SERIAL_RE = re.compile(
+    rf"^{_ASSET_PREFIX}(?:SERIAL(?:\s+(?:NUMBER|NO))?|PIN|VIN|S/N)"
+    r"(?:\s*(?:/|OR|AND)\s*(?:SERIAL(?:\s+NUMBER)?|PIN|VIN))?(?:\s+(?:PLATE|NUMBER))?$"
+)
+_BARE_MAKE_MODEL_RE = re.compile(
+    rf"^{_ASSET_PREFIX}(?:MAKE|MODEL|MANUFACTURER|BRAND)"
+    r"(?:\s*(?:/|AND|&|,)?\s*(?:MAKE|MODEL|MANUFACTURER|BRAND))?(?:\s+NUMBER)?$"
+)
+
+
+def dedupe_missing_info(items: list[str], has_serial: bool, has_make_model: bool) -> list[str]:
+    """One entry per missing thing: bare "MAKE" / "MODEL" / "SERIAL NUMBER" from the AI fold into
+    the standard asset entries, and are dropped once the asset identity is known."""
+    out: dict[str, str] = {}
+    for item in items:
+        text = re.sub(r"\s+", " ", str(item or "")).strip()
+        key = re.sub(r"[.:;!]+$", "", text).strip().upper()
+        if not key:
+            continue
+        if key == MISSING_SERIAL or _BARE_SERIAL_RE.match(key):
+            if has_serial:
+                continue
+            key, text = MISSING_SERIAL, MISSING_SERIAL
+        elif key == MISSING_MAKE_MODEL or _BARE_MAKE_MODEL_RE.match(key):
+            if has_make_model:
+                continue
+            key, text = MISSING_MAKE_MODEL, MISSING_MAKE_MODEL
+        out.setdefault(key, text)
+    # The standard asset entries go last, after the job-specific questions.
+    ordered = [v for k, v in out.items() if k not in (MISSING_SERIAL, MISSING_MAKE_MODEL)]
+    ordered += [v for k, v in out.items() if k in (MISSING_SERIAL, MISSING_MAKE_MODEL)]
+    return ordered
+
+
+_LINK_STATUS_RE = re.compile(r"^(image_url|audio_url|video_url):(.+):([a-z_]+(?:\([^)]*\))?)$")
+_LINK_PROBLEMS = {
+    "invalid_url_scheme": "IT IS NOT AN HTTP(S) LINK",
+    "youtube_link_without_video_id": "NO YOUTUBE VIDEO ID FOUND IN THE LINK",
+    "non_media_content_type": "THE LINK OPENS A WEB PAGE, NOT A MEDIA FILE",
+    "empty_response": "THE LINK RETURNED NOTHING",
+    "exceeds_inline_size_limit": "THE FILE IS TOO LARGE TO SEND (15 MB MAX)",
+    "fetch_failed": "THE FILE COULD NOT BE DOWNLOADED",
+    "skipped_request_size_limit": "THE REQUEST WAS ALREADY AT ITS SIZE LIMIT",
+}
+
+
+def _unusable_link_warnings(fetch_statuses: list[str]) -> list[str]:
+    warnings = []
+    for status in fetch_statuses:
+        match = _LINK_STATUS_RE.match(status)
+        if not match:
+            continue
+        kind, url, code = match.group(1), match.group(2), match.group(3).split("(", 1)[0]
+        problem = _LINK_PROBLEMS.get(code)
+        if problem:
+            warnings.append(
+                f"{kind.replace('_url', '').upper()} LINK NOT ANALYSED: {problem}. "
+                "UPLOAD THE FILE, OR USE A DIRECT .MP4/.JPG LINK OR A PUBLIC YOUTUBE LINK. "
+                f"({url})"
+            )
+    return warnings
+
+
+def _without_link_parts(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop file_data parts and the text label in front of each."""
+    out: list[dict[str, Any]] = []
+    for part in parts:
+        if media.is_link_part(part):
+            if out and "text" in out[-1]:
+                out.pop()
+            continue
+        out.append(part)
+    return out
+
+
 def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     """Fill in a v2 work order payload (see app/schema.py) in place:
     asset make/model/serial, workorder title, job_lines and extraction_meta (ALL CAPS)."""
@@ -125,6 +201,7 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     fallback_reason: str | None = disabled_reason
     fetch_statuses: list[str] = []
     media_parts: list[dict[str, Any]] = []
+    link_warnings: list[str] = []
     token_usage: dict[str, int | None] = {
         "prompt_tokens": None,
         "candidates_tokens": None,
@@ -135,12 +212,26 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     if disabled_reason is None:
         try:
             media_parts, fetch_statuses = media.build_media_parts(payload)
-            llm_data, token_usage = gemini.call_gemini(
-                safe_transcript=safe_transcript,
-                media_parts=media_parts,
-                api_key=api_key,
-                model=model,
-            )
+            try:
+                llm_data, token_usage = gemini.call_gemini(
+                    safe_transcript=safe_transcript,
+                    media_parts=media_parts,
+                    api_key=api_key,
+                    model=model,
+                )
+            except gemini.LLMError as exc:
+                if not any(media.is_link_part(p) for p in media_parts):
+                    raise
+                # A link Gemini can't open (private/age-restricted YouTube video, ...) should not
+                # cost the photos, recordings and transcript: try once more without links.
+                link_warnings.append(f"VIDEO LINK COULD NOT BE READ BY GEMINI ({exc}).".upper())
+                media_parts = _without_link_parts(media_parts)
+                llm_data, token_usage = gemini.call_gemini(
+                    safe_transcript=safe_transcript,
+                    media_parts=media_parts,
+                    api_key=api_key,
+                    model=model,
+                )
             if llm_data:
                 extracted = llm_data
                 source = "gemini"
@@ -212,7 +303,9 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
         missing.append(MISSING_SERIAL)
     if not make_caps or not model_caps:
         missing.append(MISSING_MAKE_MODEL)
-    payload["missing_info"] = list(dict.fromkeys(missing))
+    payload["missing_info"] = dedupe_missing_info(
+        missing, has_serial=bool(serial_caps), has_make_model=bool(make_caps and model_caps)
+    )
 
     evidence = [
         {"source": str(e.get("source") or "").lower() or None, "finding": to_all_caps_or_none(e.get("finding"))}
@@ -226,6 +319,9 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
             "PHOTO/VIDEO/AUDIO WERE NOT ANALYSED (" + (fallback_reason or "AI unavailable").upper()
             + "). THE WORK ORDER IS BASED ON THE TRANSCRIPT ONLY."
         )
+    warnings.extend(link_warnings)
+    if source == "gemini":
+        warnings.extend(_unusable_link_warnings(fetch_statuses))
     if source != "gemini" and not safe_transcript:
         warnings.append("NO TRANSCRIPT AND NO AI: NOTHING TO EXTRACT JOBS FROM.")
 
@@ -233,7 +329,7 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
         "source": source,
         "model": used_model,
         "fallback_reason": fallback_reason if source != "gemini" else None,
-        "media_analyzed": source == "gemini" and any("inline_data" in p for p in media_parts),
+        "media_analyzed": source == "gemini" and any(media.is_media_part(p) for p in media_parts),
         "media_sent": fetch_statuses,
         "evidence": evidence,
         "warnings": warnings,

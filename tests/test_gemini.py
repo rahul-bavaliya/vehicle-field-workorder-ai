@@ -151,3 +151,77 @@ def test_invalid_json_answer_falls_back_to_rules_with_reason(ai_on):
     meta = extract_workorder_enrichment(_payload())["extraction_meta"]
     assert meta["source"] == "rules"
     assert meta["fallback_reason"].startswith("Gemini returned invalid JSON")
+
+
+def _video_link_payload(url):
+    payload = _payload()
+    payload["observations"] = payload["observations"][:1]
+    payload["media"]["video_url"] = url
+    return payload
+
+
+@pytest.mark.parametrize("url", [
+    "https://www.youtube.com/watch?v=0po20m2XHec",
+    "https://youtu.be/0po20m2XHec?si=abc",
+    "https://www.youtube.com/shorts/0po20m2XHec",
+])
+def test_youtube_link_is_sent_to_gemini_as_file_data(ai_on, url):
+    sent = ai_on(_gemini_reply({"make": "Bobcat", "model": "E35", "job_lines": [
+        {"job_type": "inspection", "title": "Visual inspection", "customer_complaint": "Inspect machine"}]}))
+    payload = extract_workorder_enrichment(_video_link_payload(url))
+    parts = sent["body"]["contents"][0]["parts"]
+    assert {"file_data": {"file_uri": "https://www.youtube.com/watch?v=0po20m2XHec"}} in parts
+    meta = payload["extraction_meta"]
+    assert meta["media_analyzed"] is True
+    assert meta["warnings"] == []
+    assert meta["media_sent"][0].endswith("youtube_link_sent_to_gemini")
+
+
+def test_unreadable_youtube_link_retries_without_it(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    calls = []
+
+    def fake_urlopen(req, timeout=0):
+        body = json.loads(req.data.decode())
+        calls.append(body)
+        if any("file_data" in p for p in body["contents"][0]["parts"]):
+            raise urllib.error.HTTPError("https://x", 400, "Bad", {},
+                                         io.BytesIO(b'{"error": {"message": "Video is private"}}'))
+        return _FakeResponse(_gemini_reply({"job_lines": [
+            {"job_type": "general", "title": "Wash machine", "customer_complaint": "Mud"}]}))
+
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
+    payload = extract_workorder_enrichment(_payload() | {"media": {"video_url": "https://youtu.be/0po20m2XHec"}})
+    assert len(calls) == 2
+    assert all("file_data" not in p and p.get("text") != "Media from video link:"
+               for p in calls[1]["contents"][0]["parts"])
+    meta = payload["extraction_meta"]
+    assert meta["source"] == "gemini"
+    assert meta["media_analyzed"] is True  # the audio/photos still went through
+    assert any("VIDEO IS PRIVATE" in w for w in meta["warnings"])
+
+
+def test_web_page_link_gives_a_clear_warning(ai_on, monkeypatch):
+    ai_on(_gemini_reply({"job_lines": [{"job_type": "inspection", "title": "Inspect"}]}))
+    monkeypatch.setattr(media, "_fetch_remote_media_part",
+                        lambda url, *a, **k: (None, f"{url}:non_media_content_type(text/html)"))
+    payload = extract_workorder_enrichment(_video_link_payload("https://vimeo.com/123"))
+    warnings = payload["extraction_meta"]["warnings"]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("VIDEO LINK NOT ANALYSED: THE LINK OPENS A WEB PAGE")
+
+
+def test_missing_info_has_one_entry_per_missing_thing(ai_on):
+    ai_on(_gemini_reply({"make": None, "model": None, "job_lines": [
+        {"job_type": "inspection", "title": "Visual inspection"}],
+        "missing_info": ["MAKE", "MODEL", "SERIAL NUMBER", "Specific areas to inspect", "Machine serial/PIN"]}))
+    from app.extraction import MISSING_MAKE_MODEL, MISSING_SERIAL
+    payload = extract_workorder_enrichment(_payload())
+    assert payload["missing_info"] == ["Specific areas to inspect", MISSING_MAKE_MODEL, MISSING_SERIAL]
+
+
+def test_missing_info_drops_asset_entries_once_known(ai_on):
+    ai_on(_gemini_reply({"make": "John Deere", "model": "135P", "serial_number": "1FF135P",
+                         "job_lines": [{"job_type": "inspection", "title": "Inspect"}],
+                         "missing_info": ["Serial number", "Make/Model", "Hour meter reading"]}))
+    assert extract_workorder_enrichment(_payload())["missing_info"] == ["Hour meter reading"]
