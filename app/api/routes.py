@@ -7,12 +7,15 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.concurrency import run_in_threadpool
 
-from app.api.schemas import LiveObservationUpdate
+from app.api.access import access_code
+from app.api.schemas import LiveObservationUpdate, TechReviewIn
 from app.extraction.gemini import llm_settings
 from app.services.workorders import (
     CloseoutBlocked,
     InvalidUpdate,
     ObservationUpdate,
+    ReviewedJobLine,
+    TechReview,
     WorkorderNotFound,
     WorkorderService,
 )
@@ -37,10 +40,13 @@ def root() -> dict[str, Any]:
     return {
         "status": "ok",
         "ai_extraction": {"enabled": disabled_reason is None, "model": model, "reason": disabled_reason},
+        "access_code_required": bool(access_code()),
         "endpoints": [
             "POST /wms/workorders",
+            "GET /memory/workorders",
             "GET /memory/workorders/{workorder_id}/briefing",
             "POST /memory/workorders/{workorder_id}/observations",
+            "PUT /memory/workorders/{workorder_id}/review",
             "GET /memory/workorders/{workorder_id}/closeout",
             "GET /memory/assets/{asset_id}",
             "POST /live/sessions",
@@ -48,7 +54,7 @@ def root() -> dict[str, Any]:
             "POST /live/sessions/{session_id}/finish",
             "GET /live/sessions/{session_id}",
         ],
-        "pages": {"capture": "/capture", "live": "/live"},
+        "pages": {"capture": "/capture", "live": "/live", "workorders": "/workorders"},
     }
 
 
@@ -57,6 +63,16 @@ def root() -> dict[str, Any]:
 @router.get("/capture", include_in_schema=False)
 def capture_page():
     return FileResponse(CAPTURE_UI_DIR / "index.html", media_type="text/html")
+
+
+@router.get("/ui/common.js", include_in_schema=False)
+def common_js():
+    return FileResponse(CAPTURE_UI_DIR / "common.js", media_type="text/javascript")
+
+
+@router.get("/workorders", include_in_schema=False)
+def workorders_page():
+    return FileResponse(CAPTURE_UI_DIR / "workorders.html", media_type="text/html")
 
 
 @router.get("/live", include_in_schema=False)
@@ -81,6 +97,11 @@ async def receive_workorder(request: Request):
         return await run_in_threadpool(_service(request).create_from_capture, payload)
     except InvalidIdError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/memory/workorders")
+def list_workorders(request: Request, status: str | None = None, limit: int = 100):
+    return {"workorders": _service(request).list(status=status, limit=max(1, min(limit, 500)))}
 
 
 @router.get("/memory/workorders/{workorder_id}/briefing")
@@ -108,6 +129,19 @@ def append_observation(workorder_id: str, update: LiveObservationUpdate, request
             },
         ) from exc
     return {"status": "updated", "workorder_memory": updated}
+
+
+@router.put("/memory/workorders/{workorder_id}/review")
+def review_workorder(workorder_id: str, body: TechReviewIn, request: Request):
+    """The technician's corrections from the phone: asset identity and the full list of job lines."""
+    data = body.model_dump()
+    review = TechReview(**{**data, "job_lines": [ReviewedJobLine(**line) for line in data["job_lines"]]})
+    try:
+        return _service(request).review(workorder_id, review)
+    except WorkorderNotFound as exc:
+        raise _not_found(workorder_id) from exc
+    except InvalidUpdate as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/memory/workorders/{workorder_id}/closeout")

@@ -44,3 +44,22 @@ class LiveChunkIn(BaseModel):
 
 class LiveSessionFinish(BaseModel):
     notes: str | None = Field(default=None, max_length=5000)
+
+
+class ReviewedJobLineIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    job_type: str = Field(default="general", max_length=40)
+    customer_complaint: str | None = Field(default=None, max_length=500)
+    cause: str | None = Field(default=None, max_length=500)
+    correct: str | None = Field(default=None, max_length=500)
+
+
+class TechReviewIn(BaseModel):
+    job_lines: list[ReviewedJobLineIn] = Field(min_length=1, max_length=20)
+    make: str | None = Field(default=None, max_length=80)
+    model: str | None = Field(default=None, max_length=80)
+    serial_number: str | None = Field(default=None, max_length=80)
+    resolved_missing_info: list[str] = Field(default_factory=list, max_length=50)
+    notes: str | None = Field(default=None, max_length=2000)
+    reviewer: str | None = Field(default=None, max_length=80)
+    status: str = Field(default="pending_review", pattern="^(in_progress|pending_review)$")

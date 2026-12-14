@@ -54,9 +54,11 @@ def get_session(session_id: str, request: Request):
 
 
 @router.post("/{session_id}/finish")
-def finish_session(session_id: str, request: Request, body: LiveSessionFinish | None = None):
+def finish_session(session_id: str, request: Request, body: LiveSessionFinish | None = None, wait: bool = False):
+    """Starts building the work order in the background (status "processing"); poll
+    GET /live/sessions/{id} until "finished" or "failed". ?wait=true blocks until done."""
     try:
-        return _live(request).finish(session_id, notes=body.notes if body else None)
+        return _live(request).finish(session_id, notes=body.notes if body else None, wait=wait)
     except (LiveSessionNotFound, InvalidIdError, LiveSessionClosed, InvalidChunk) as exc:
         raise _errors(session_id, exc) from exc
 
@@ -73,6 +75,11 @@ def _file(request: Request, session_id: str, kind: str, name: str | None = None)
 @router.get("/{session_id}/recording")
 def get_recording(session_id: str, request: Request):
     return _file(request, session_id, "recording")
+
+
+@router.get("/{session_id}/recording/{part}")
+def get_recording_part(session_id: str, part: int, request: Request):
+    return _file(request, session_id, "recording", str(part))
 
 
 @router.get("/{session_id}/audio")

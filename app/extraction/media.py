@@ -152,6 +152,12 @@ def build_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], li
                 fetch_statuses.append(f"{key}:{status}")
 
     for item in payload.get("live_media") or []:
+        if isinstance(item, dict) and item.get("file_uri") and item.get("mime_type"):
+            # Already uploaded with the Gemini Files API (large recordings).
+            media_parts.append({"text": str(item.get("label") or "Live session media:")})
+            media_parts.append({"file_data": {"mime_type": item["mime_type"], "file_uri": item["file_uri"]}})
+            fetch_statuses.append(f"live:{item.get('name') or item['mime_type']}:files_api")
+            continue
         if isinstance(item, dict) and item.get("data") and item.get("mime_type"):
             add_part(
                 str(item.get("label") or "Live session media:"),

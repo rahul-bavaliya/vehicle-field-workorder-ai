@@ -63,6 +63,19 @@ class JsonWorkorderStore:
             return None
         return upgrade_stored_workorder(json.loads(path.read_text(encoding="utf-8")))
 
+    def list_workorders(self) -> list[dict[str, Any]]:
+        """Every stored work order (newest draft first). Fine for a demo / field test;
+        a database replaces this at scale (README "Scaling")."""
+        out = []
+        for path in self.wo_dir.glob("*.json"):
+            try:
+                wo = self.get_workorder_memory(path.stem)
+            except (OSError, ValueError):
+                continue
+            if wo:
+                out.append(wo)
+        return sorted(out, key=lambda w: str(w.get("workorder_draft_timestamp") or ""), reverse=True)
+
     def get_asset_memory(self, asset_id: str) -> dict[str, Any]:
         asset_id = slugify_id(asset_id, "veh-unknown")
         path = self._asset_path(asset_id)

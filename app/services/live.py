@@ -17,6 +17,7 @@ The AI gets the audio, plus the video itself when it is small enough, otherwise 
 import base64
 import binascii
 import io
+import logging
 import re
 import threading
 import time
@@ -26,6 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.extraction import gemini
 from app.services.workorders import WorkorderService
 from app.storage.ids import validate_id
 from app.storage.json_store import read_json, write_json_atomic
@@ -43,6 +45,20 @@ MAX_RECORDING_BYTES = 500_000_000
 MAX_INLINE_FOR_AI = 17_000_000
 FRAMES_WITH_VIDEO = 4
 _VIDEO_TYPES = {"video/webm": "webm", "video/mp4": "mp4", "video/x-matroska": "webm"}
+_WEBM_MAGIC = b"\x1a\x45\xdf\xa3"
+# A finish still "processing" after this long was interrupted (server restart) and may be retried.
+STALE_PROCESSING_SECONDS = 15 * 60
+
+log = logging.getLogger(__name__)
+
+
+def _recording_parts(rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Recording part files; sessions saved before parts existed had a single "file"."""
+    if rec.get("parts"):
+        return rec["parts"]
+    if rec.get("file"):
+        return [{"file": rec["file"], "mime_type": rec.get("mime_type", "video/webm"), "bytes": rec.get("bytes", 0)}]
+    return []
 
 # Parameters may contain commas (data:video/webm;codecs=vp8,opus;base64,...).
 _DATA_URL_RE = re.compile(r"^data:(?P<mime>[\w.+-]+/[\w.+-]+)(?:;[^;]*?)*?;base64,(?P<b64>.*)$", re.DOTALL)
@@ -220,9 +236,10 @@ class LiveSessionService:
     @staticmethod
     def _append_video(session: dict[str, Any], folder: Path, chunk: LiveChunk, entry: dict[str, Any]) -> None:
         """Segments from MediaRecorder only play when joined in order, so a late or repeated
-        segment is dropped instead of corrupting the file."""
+        segment is dropped instead of corrupting the file. A segment that starts a new stream
+        (the page was reloaded and recording resumed) starts a new part file."""
         mime, raw = _decode(chunk.video, "video/", MAX_VIDEO_SEGMENT_BYTES, "video")
-        rec = session.setdefault("recording", {"bytes": 0, "segments": 0, "last_seq": -1})
+        rec = session.setdefault("recording", {"bytes": 0, "segments": 0, "last_seq": -1, "parts": []})
         if chunk.seq <= rec["last_seq"]:
             entry["video_skipped"] = "out of order"
             return
@@ -230,25 +247,38 @@ class LiveSessionService:
             rec["truncated"] = True
             entry["video_skipped"] = "recording size limit"
             return
-        if "file" not in rec:
+        parts = _recording_parts(rec)
+        starts_stream = raw.startswith(_WEBM_MAGIC) or raw[4:8] == b"ftyp"
+        if not parts or (starts_stream and parts[-1]["bytes"]):
             ext = _VIDEO_TYPES.get(mime or "video/webm")
             if not ext:
                 raise InvalidChunk(f"video must be WebM or MP4, got {mime}")
-            rec["file"] = f"recording.{ext}"
-            rec["mime_type"] = "video/mp4" if ext == "mp4" else "video/webm"
-        with (folder / rec["file"]).open("ab") as fh:
+            n = len(parts) + 1
+            parts.append({
+                "file": f"recording.{ext}" if n == 1 else f"recording-{n}.{ext}",
+                "mime_type": "video/mp4" if ext == "mp4" else "video/webm",
+                "bytes": 0,
+            })
+            rec["parts"] = parts
+        part = parts[-1]
+        with (folder / part["file"]).open("ab") as fh:
             fh.write(raw)
+        part["bytes"] += len(raw)
         rec["bytes"] += len(raw)
         rec["segments"] += 1
         rec["last_seq"] = chunk.seq
         entry["video_bytes"] = len(raw)
 
     def file_path(self, session_id: str, kind: str, name: str | None = None) -> tuple[Path, str]:
-        """(path, mime type) of a saved session file: kind is recording, audio or frame."""
+        """(path, mime type) of a saved session file: kind is recording (name = part number),
+        audio or frame (name = file name)."""
         session = self._load(session_id)
         folder = self._dir(session_id)
-        if kind == "recording" and (session.get("recording") or {}).get("file"):
-            return folder / session["recording"]["file"], session["recording"]["mime_type"]
+        if kind == "recording":
+            parts = _recording_parts(session.get("recording") or {})
+            index = int(name) - 1 if name and name.isdigit() else 0
+            if 0 <= index < len(parts):
+                return folder / parts[index]["file"], parts[index]["mime_type"]
         if kind == "audio" and (folder / "session_audio.wav").is_file():
             return folder / "session_audio.wav", "audio/wav"
         if kind == "frame" and name and re.fullmatch(r"\d{6}\.(jpg|png|webp)", name):
@@ -261,58 +291,93 @@ class LiveSessionService:
     def get(self, session_id: str) -> dict[str, Any]:
         session = self._load(session_id)
         out = self.summary(session)
-        if session.get("result"):
-            out["result"] = session["result"]
+        for key in ("result", "workorder", "error", "ai_input"):
+            if session.get(key):
+                out[key] = session[key]
         return out
 
-    def finish(self, session_id: str, notes: str | None = None) -> dict[str, Any]:
+    def finish(self, session_id: str, notes: str | None = None, wait: bool = False) -> dict[str, Any]:
+        """Start building the work order. The AI call can take a minute or more for a long
+        walkaround, so by default it runs in the background: poll get() until status is
+        "finished" (result in "workorder") or "failed" (reason in "error"; finish can be retried)."""
         with self._lock(session_id):
             session = self._load(session_id)
-            if session["status"] != "live":
+            status = session["status"]
+            stale = status == "processing" and time.time() - session.get("processing_since", 0) > STALE_PROCESSING_SECONDS
+            if status not in ("live", "failed") and not stale:
                 raise LiveSessionClosed(session_id)
-            chunks = session["chunks"]
             info = self.summary(session)
-            transcript = " ".join(t for t in (info["transcript"], (notes or "").strip()) if t)
-            if not chunks and not transcript:
+            if not session["chunks"] and not (info["transcript"] or (notes or "").strip()):
                 raise InvalidChunk("Nothing was captured in this session")
+            session["status"] = "processing"
+            session["processing_since"] = time.time()
+            session["notes"] = (notes or "").strip()[:5000]
+            session.pop("error", None)
+            self._save(session)
 
-            folder = self._dir(session_id)
-            full_audio = self._write_session_audio(folder, chunks)
-            recording = session.get("recording") or {}
-            live_media, audio_note = self._media_for_ai(folder, chunks, full_audio, recording)
-            duration = max((c.get("t_sec") or 0 for c in chunks), default=0)
-            now = _now()
-            payload = {
-                "schema_version": "2.0",
-                "workorder": {"workorder_id": session["workorder_id"], "status": "draft", "title": "", "created_at": now},
-                "asset": {},
-                "transcript": transcript,
-                "media": {},
-                "observations": [{
-                    "obs_id": "obs-001",
-                    "observed_at": session["started_at"],
-                    "source_type": "video",
-                    "media_uri": f"live/{session_id}",
-                    "text": (
-                        f"Live {session.get('source') or 'camera'} session, {int(duration)} s: "
-                        f"{info['frames']} frames, {info['audio_seconds']} s of audio"
-                        f"{', video recorded' if recording.get('file') else ''}. {audio_note}"
-                    ).strip(),
-                    "state": "unverified",
-                }],
-                "missing_info": [],
-            }
-            result = self.workorders.create_from_capture(
-                payload,
-                live_media=live_media,
-                recordings=self._recordings(session, full_audio, duration),
-            )
+        if wait:
+            self._process(session_id)
+        else:
+            threading.Thread(target=self._process, args=(session_id,), name=f"finish-{session_id}", daemon=True).start()
+        return self.get(session_id)
 
+    def _process(self, session_id: str) -> None:
+        try:
+            self._build_workorder(session_id)
+        except Exception as exc:  # noqa: BLE001 - recorded on the session so the phone can show it and retry
+            log.exception("Live session %s failed to build its work order", session_id)
+            with self._lock(session_id):
+                session = self._load(session_id)
+                session["status"] = "failed"
+                session["error"] = f"{type(exc).__name__}: {exc}"[:500]
+                self._save(session)
+
+    def _build_workorder(self, session_id: str) -> None:
+        session = self._load(session_id)
+        chunks = session["chunks"]
+        info = self.summary(session)
+        transcript = " ".join(t for t in (info["transcript"], session.get("notes") or "") if t)
+
+        folder = self._dir(session_id)
+        full_audio = self._write_session_audio(folder, chunks)
+        parts = _recording_parts(session.get("recording") or {})
+        live_media, ai_note = self._media_for_ai(folder, chunks, full_audio, parts, session_id)
+        duration = max((c.get("t_sec") or 0 for c in chunks), default=0)
+        now = _now()
+        payload = {
+            "schema_version": "2.0",
+            "workorder": {"workorder_id": session["workorder_id"], "status": "draft", "title": "", "created_at": now},
+            "asset": {},
+            "transcript": transcript,
+            "media": {},
+            "observations": [{
+                "obs_id": "obs-001",
+                "observed_at": session["started_at"],
+                "source_type": "video",
+                "media_uri": f"live/{session_id}",
+                "text": (
+                    f"Live {session.get('source') or 'camera'} session, {int(duration)} s: "
+                    f"{info['frames']} frames, {info['audio_seconds']} s of audio"
+                    f"{', video recorded' if parts else ''}. {ai_note}"
+                ).strip(),
+                "state": "unverified",
+            }],
+            "missing_info": [],
+        }
+        result = self.workorders.create_from_capture(
+            payload,
+            live_media=live_media,
+            recordings=self._recordings(session, full_audio, duration),
+        )
+
+        with self._lock(session_id):
+            session = self._load(session_id)
             session["status"] = "finished"
             session["finished_at"] = now
+            session["ai_input"] = ai_note or None
             session["result"] = {"workorder_id": result.get("WORKORDER ID"), "title": result.get("WORKORDER TITLE")}
+            session["workorder"] = result
             self._save(session)
-            return {"session": self.summary(session), "workorder": result}
 
     def _write_session_audio(self, folder: Path, chunks: list[dict[str, Any]]) -> Path | None:
         """Join the audio chunks (those in the first chunk's format) into session_audio.wav."""
@@ -336,11 +401,14 @@ class LiveSessionService:
         base = f"/live/sessions/{sid}"
         out = []
         rec = session.get("recording") or {}
-        if rec.get("file"):
+        parts = _recording_parts(rec)
+        for n, part in enumerate(parts, start=1):
             out.append({
-                "kind": "video", "session_id": sid, "uri": f"live/{sid}/{rec['file']}", "url": f"{base}/recording",
-                "mime_type": rec["mime_type"], "duration_sec": duration, "bytes": rec["bytes"],
-                **({"truncated": True} if rec.get("truncated") else {}),
+                "kind": "video", "session_id": sid, "part": n, "uri": f"live/{sid}/{part['file']}",
+                "url": f"{base}/recording" if n == 1 else f"{base}/recording/{n}",
+                "mime_type": part["mime_type"], "bytes": part["bytes"],
+                **({"duration_sec": duration} if len(parts) == 1 else {}),
+                **({"truncated": True} if rec.get("truncated") and n == len(parts) else {}),
             })
         if full_audio:
             with wave.open(str(full_audio), "rb") as wav:
@@ -362,55 +430,101 @@ class LiveSessionService:
         folder: Path,
         chunks: list[dict[str, Any]],
         full_audio: Path | None,
-        recording: dict[str, Any],
+        parts: list[dict[str, Any]],
+        session_id: str,
     ) -> tuple[list[dict[str, Any]], str]:
+        """What the AI gets, best first:
+        1. the video recording(s) and the audio inline, when they fit in one request (+4 stills);
+        2. the video recording(s) uploaded with the Gemini Files API (they carry the sound) (+4 stills);
+        3. the audio (inline, or uploaded when longer than ~7 min) and 16 stills.
+        Returns the media and a short note on what was sent when it is not everything."""
+        api_key, _, disabled = gemini.llm_settings()
+        ai_on = disabled is None
+        audio_bytes = full_audio.stat().st_size if full_audio else 0
+        video_bytes = sum(p["bytes"] for p in parts)
         media: list[dict[str, Any]] = []
         note = ""
-        used = 0
+
+        if parts and min(audio_bytes, MAX_AUDIO_BYTES_FOR_AI) + video_bytes <= MAX_INLINE_FOR_AI - 2_000_000:
+            if full_audio:
+                media.append(self._inline_audio(full_audio)[0])
+            media += [self._inline_file(folder / p["file"], p["mime_type"], f"Live session video recording, part {n} (watch all of it):")
+                      for n, p in enumerate(parts, start=1)]
+            return media + self._stills(folder, chunks, FRAMES_WITH_VIDEO), note
+
+        if parts and ai_on:
+            try:
+                uploaded = [{
+                    "name": p["file"],
+                    "label": f"Live session video recording with sound, part {n} (watch all of it):",
+                    "mime_type": p["mime_type"],
+                    "file_uri": gemini.upload_file(str(folder / p["file"]), p["mime_type"], api_key, f"{session_id}-{p['file']}"),
+                } for n, p in enumerate(parts, start=1)]
+                return uploaded + self._stills(folder, chunks, FRAMES_WITH_VIDEO), "Full video sent to the AI (Files API)."
+            except gemini.LLMError as exc:
+                log.warning("Live session %s: video upload failed (%s); sending audio and stills", session_id, exc)
+                note = f"Video could not be uploaded to the AI ({exc}); audio and stills were analysed."
 
         if full_audio:
-            (channels, width, rate), pcm = _read_wav(full_audio.read_bytes())
-            if len(pcm) > MAX_AUDIO_BYTES_FOR_AI:
-                frame_bytes = channels * width
-                keep = MAX_AUDIO_BYTES_FOR_AI - MAX_AUDIO_BYTES_FOR_AI % frame_bytes
-                pcm = pcm[-keep:]
-                note = f"Only the last {keep // (frame_bytes * rate) // 60} min of audio was analysed."
-            buf = io.BytesIO()
-            with wave.open(buf, "wb") as wav:
-                wav.setnchannels(channels)
-                wav.setsampwidth(width)
-                wav.setframerate(rate)
-                wav.writeframes(pcm)
-            used += buf.tell()
-            media.append({
-                "name": "session_audio.wav",
-                "label": "Live session audio (everything the technician and the video said, in order):",
-                "mime_type": "audio/wav",
-                "data": base64.b64encode(buf.getvalue()).decode("ascii"),
-            })
+            if audio_bytes > MAX_AUDIO_BYTES_FOR_AI and ai_on:
+                try:
+                    media.append({
+                        "name": "session_audio.wav",
+                        "label": "Live session audio (everything the technician and the video said, in order):",
+                        "mime_type": "audio/wav",
+                        "file_uri": gemini.upload_file(str(full_audio), "audio/wav", api_key, f"{session_id}-audio"),
+                    })
+                    full_audio = None
+                except gemini.LLMError as exc:
+                    log.warning("Live session %s: audio upload failed (%s)", session_id, exc)
+            if full_audio:
+                item, audio_note = self._inline_audio(full_audio)
+                media.append(item)
+                note = " ".join(n for n in (note, audio_note) if n)
+        return media + self._stills(folder, chunks, MAX_KEY_FRAMES), note
 
-        # The real video (motion, close-ups, its own sound) when it fits; otherwise more stills.
-        max_frames = MAX_KEY_FRAMES
-        if recording.get("file") and used + recording["bytes"] <= MAX_INLINE_FOR_AI - 2_000_000:
-            used += recording["bytes"]
-            media.append({
-                "name": recording["file"],
-                "label": "Live session video recording (watch all of it):",
-                "mime_type": recording["mime_type"],
-                "data": base64.b64encode((folder / recording["file"]).read_bytes()).decode("ascii"),
-            })
-            max_frames = FRAMES_WITH_VIDEO
+    @staticmethod
+    def _inline_file(path: Path, mime_type: str, label: str) -> dict[str, Any]:
+        return {
+            "name": path.name,
+            "label": label,
+            "mime_type": mime_type,
+            "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+        }
 
-        # Key frames spread evenly over the session.
+    @staticmethod
+    def _inline_audio(full_audio: Path) -> tuple[dict[str, Any], str]:
+        """The session audio as one inline WAV, cut to the most recent ~7 minutes if longer."""
+        (channels, width, rate), pcm = _read_wav(full_audio.read_bytes())
+        note = ""
+        if len(pcm) > MAX_AUDIO_BYTES_FOR_AI:
+            frame_bytes = channels * width
+            keep = MAX_AUDIO_BYTES_FOR_AI - MAX_AUDIO_BYTES_FOR_AI % frame_bytes
+            pcm = pcm[-keep:]
+            note = f"Only the last {keep // (frame_bytes * rate) // 60} min of audio was analysed."
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(channels)
+            wav.setsampwidth(width)
+            wav.setframerate(rate)
+            wav.writeframes(pcm)
+        return {
+            "name": "session_audio.wav",
+            "label": "Live session audio (everything the technician and the video said, in order):",
+            "mime_type": "audio/wav",
+            "data": base64.b64encode(buf.getvalue()).decode("ascii"),
+        }, note
+
+    @staticmethod
+    def _stills(folder: Path, chunks: list[dict[str, Any]], max_frames: int) -> list[dict[str, Any]]:
+        """Key frames spread evenly over the session."""
         frame_chunks = [c for c in chunks if c.get("frame")]
         if len(frame_chunks) > max_frames:
             step = (len(frame_chunks) - 1) / (max_frames - 1)
             frame_chunks = [frame_chunks[round(i * step)] for i in range(max_frames)]
-        for c in frame_chunks:
-            media.append({
-                "name": c["frame"],
-                "label": f"Live camera frame at {c.get('t_sec', 0)} s:",
-                "mime_type": c.get("frame_mime") or "image/jpeg",
-                "data": base64.b64encode((folder / c["frame"]).read_bytes()).decode("ascii"),
-            })
-        return media, note
+        return [{
+            "name": c["frame"],
+            "label": f"Live camera frame at {c.get('t_sec', 0)} s:",
+            "mime_type": c.get("frame_mime") or "image/jpeg",
+            "data": base64.b64encode((folder / c["frame"]).read_bytes()).decode("ascii"),
+        } for c in frame_chunks]

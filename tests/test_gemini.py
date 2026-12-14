@@ -225,3 +225,52 @@ def test_missing_info_drops_asset_entries_once_known(ai_on):
                          "job_lines": [{"job_type": "inspection", "title": "Inspect"}],
                          "missing_info": ["Serial number", "Make/Model", "Hour meter reading"]}))
     assert extract_workorder_enrichment(_payload())["missing_info"] == ["Hour meter reading"]
+
+
+def test_upload_file_uses_resumable_upload_and_waits_for_active(tmp_path, monkeypatch):
+    video = tmp_path / "recording.webm"
+    video.write_bytes(b"\x1a\x45\xdf\xa3" + b"x" * 100)
+    calls = []
+    states = iter(["PROCESSING", "ACTIVE"])
+
+    class Resp(_FakeResponse):
+        def __init__(self, body=b"{}", headers=None):
+            super().__init__(body)
+            self.headers = headers or {}
+
+    def fake_urlopen(req, timeout=0):
+        calls.append((req.get_method(), req.full_url, dict(req.header_items())))
+        if req.full_url == gemini.GEMINI_FILES_UPLOAD_URL:
+            return Resp(headers={"x-goog-upload-url": "https://upload.example/session-1"})
+        if req.full_url == "https://upload.example/session-1":
+            assert req.data == video.read_bytes()
+            return Resp(json.dumps({"file": {"name": "files/abc", "uri": "https://g/files/abc",
+                                             "state": "PROCESSING"}}).encode())
+        return Resp(json.dumps({"state": next(states)}).encode())
+
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
+    uri = gemini.upload_file(str(video), "video/webm", "k", "wo-1", poll_seconds=0)
+    assert uri == "https://g/files/abc"
+    start, upload, *polls = calls
+    assert start[2]["X-goog-upload-command"] == "start"
+    assert start[2]["X-goog-upload-header-content-length"] == "104"
+    assert start[2]["X-goog-upload-header-content-type"] == "video/webm"
+    assert upload[2]["X-goog-upload-command"] == "upload, finalize"
+    assert [p[1] for p in polls] == [gemini.GEMINI_FILES_URL + "files/abc"] * 2
+
+
+def test_upload_file_failed_processing_raises(tmp_path, monkeypatch):
+    video = tmp_path / "v.webm"
+    video.write_bytes(b"x")
+
+    class Resp(_FakeResponse):
+        headers = {"x-goog-upload-url": "https://upload.example/s"}
+
+    def fake_urlopen(req, timeout=0):
+        if req.full_url == "https://upload.example/s":
+            return Resp(json.dumps({"file": {"name": "files/x", "uri": "u", "state": "FAILED"}}).encode())
+        return Resp(b"{}")
+
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(gemini.LLMError, match="could not process"):
+        gemini.upload_file(str(video), "video/webm", "k", poll_seconds=0)

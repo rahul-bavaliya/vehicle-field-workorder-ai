@@ -24,11 +24,26 @@
     .rec { color: #b91c1c; font-weight: 700; }
     #captions { min-height: 2.5em; font-size: 14px; background: #f3f4f6; border-radius: 8px; padding: 8px; margin-top: 8px; }
     #result { white-space: pre-line; }
+    .review-line { border: 1px solid #e5e7eb; border-radius: 8px; padding: 8px; margin-top: 8px; }
+    .review-line .row > * { flex: 1; }
+    button.small { width: auto; padding: 6px 10px; font-size: 13px; background: #6b7280; }
+    #resumeCard { border: 2px solid #b45309; display: none; }
     pre { background: #111827; color: #e5e7eb; padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 12px; }
   </style>
 </head>
 <body>
   <h2>Live Capture → Work Order</h2>
+  <p class="hint"><a href="workorders">All work orders →</a></p>
+
+  <div class="card" id="resumeCard">
+    <b>Unfinished capture on this phone</b>
+    <div id="resumeText" class="hint"></div>
+    <div class="row">
+      <button type="button" id="resumeFinishBtn">Send & build WO</button>
+      <button type="button" id="resumeContinueBtn" class="secondary" style="background:#4b5563">Continue recording</button>
+      <button type="button" id="resumeDiscardBtn" class="stop">Discard</button>
+    </div>
+  </div>
 
   <div class="card">
     <label for="sourceSel">Video source</label>
@@ -47,6 +62,7 @@
 
     <label class="inline-check"><input type="checkbox" id="micChk" checked />Record the microphone (technician's voice)</label>
     <label class="inline-check"><input type="checkbox" id="captionsChk" checked />Live captions (browser speech-to-text)</label>
+    <div class="hint" id="captionsHint"></div>
 
     <label for="intervalSel">Send a frame and audio every</label>
     <select id="intervalSel">
@@ -79,9 +95,26 @@
 
   <div class="card">
     <div id="result">The work order appears here when you finish.</div>
+    <div id="reviewBox" style="display:none;">
+      <h3 style="margin-top:14px;">Review & correct</h3>
+      <div class="hint">Fix anything the AI got wrong, then confirm. Your changes are kept next to the AI's draft.</div>
+      <div class="row">
+        <div><label for="rvMake">Make</label><input id="rvMake" /></div>
+        <div><label for="rvModel">Model</label><input id="rvModel" /></div>
+      </div>
+      <label for="rvSerial">Serial / PIN</label><input id="rvSerial" />
+      <div id="rvLines"></div>
+      <button type="button" class="small" id="rvAddLine" style="margin-top:8px;">+ Add job line</button>
+      <div id="rvMissing"></div>
+      <label for="rvNotes">Review notes (optional)</label><input id="rvNotes" />
+      <label for="rvReviewer">Your name (optional)</label><input id="rvReviewer" />
+      <button type="button" id="rvSubmit" style="margin-top:10px;">✓ Confirm work order</button>
+      <div id="rvState" class="hint"></div>
+    </div>
     <pre id="resultJson" style="display:none;"></pre>
   </div>
 
+  <script src="ui/common.js"></script>
   <script>
     const TARGET_RATE = 16000;
     const FRAME_MAX_W = 960;
@@ -92,7 +125,61 @@
     const resultJsonEl = $("resultJson");
     const captionsEl = $("captions");
 
-    $("serverUrl").value = location.protocol.startsWith("http") ? location.origin : "http://localhost:8000";
+    $("serverUrl").value = VFW.serverDefault;
+    const serverBase = () => $("serverUrl").value.trim().replace(/\/+$/, "");
+    VFW.accessBox(serverBase);
+
+    // On Android, Chrome's speech-to-text can take the microphone away from the recording,
+    // so captions start off there; the recorded audio goes to the AI either way.
+    if (/Android/i.test(navigator.userAgent)) {
+      $("captionsChk").checked = false;
+      $("captionsHint").textContent = "Off by default on Android: it can mute the recording. The AI listens to the recorded audio anyway.";
+    }
+
+    // ---- chunks kept on the phone until the server has them (IndexedDB) -------------
+    const store = (() => {
+      let dbp = null;
+      function db() {
+        if (!dbp) {
+          dbp = new Promise((resolve, reject) => {
+            const req = indexedDB.open("vfw-live", 1);
+            req.onupgradeneeded = () => {
+              req.result.createObjectStore("chunks", { keyPath: ["session_id", "seq"] });
+              req.result.createObjectStore("sessions", { keyPath: "session_id" });
+            };
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+          });
+        }
+        return dbp;
+      }
+      async function run(name, mode, fn) {
+        try {
+          const d = await db();
+          return await new Promise((resolve, reject) => {
+            const tx = d.transaction(name, mode);
+            const req = fn(tx.objectStore(name));
+            tx.oncomplete = () => resolve(req && req.result);
+            tx.onerror = () => reject(tx.error);
+          });
+        } catch (err) {
+          console.warn("Phone storage unavailable:", err);  // still works, just without resume
+          return undefined;
+        }
+      }
+      return {
+        putSession: (meta) => run("sessions", "readwrite", s => s.put(meta)),
+        sessions: () => run("sessions", "readonly", s => s.getAll()),
+        putChunk: (sid, chunk) => run("chunks", "readwrite", s => s.put({ ...chunk, session_id: sid })),
+        dropChunk: (sid, seq) => run("chunks", "readwrite", s => s.delete([sid, seq])),
+        chunks: async (sid) => ((await run("chunks", "readonly", s => s.getAll())) || [])
+          .filter(c => c.session_id === sid).sort((a, b) => a.seq - b.seq),
+        forget: async (sid) => {
+          for (const c of await store.chunks(sid)) await store.dropChunk(sid, c.seq);
+          await run("sessions", "readwrite", s => s.delete(sid));
+        }
+      };
+    })();
 
     $("sourceSel").addEventListener("change", () => {
       const tab = $("sourceSel").value === "tab";
@@ -139,7 +226,7 @@
     let wakeLock = null;
     let running = false;
 
-    function api(path) { return $("serverUrl").value.trim().replace(/\/+$/, "") + path; }
+    function api(path) { return serverBase() + path; }
 
     async function postJson(path, body) {
       const res = await fetch(api(path), {
@@ -327,7 +414,11 @@
       };
       speechPending = "";
       chunk.video = await takeVideo();
-      if (chunk.frame || chunk.audio || chunk.video || chunk.speech_text) pending.push(chunk);
+      if (chunk.frame || chunk.audio || chunk.video || chunk.speech_text) {
+        pending.push(chunk);
+        await store.putChunk(session.session_id, chunk);
+      }
+      await store.putSession({ ...session, seq, started_ms: startedAt, server: serverBase(), status: "live" });
       updateStats();
     }
 
@@ -337,7 +428,8 @@
       try {
         while (pending.length) {
           try {
-            await postJson(`/live/sessions/${encodeURIComponent(session.session_id)}/chunks`, pending[0]);
+            const { session_id, ...chunk } = pending[0];
+            await postJson(`/live/sessions/${encodeURIComponent(session.session_id)}/chunks`, chunk);
           } catch (err) {
             if (err.status === 422) {
               console.warn("Chunk rejected, skipping:", err.message);
@@ -346,10 +438,13 @@
               $("recState").textContent = `⚠ ${err.message}`;
               break;
             } else {
-              $("recState").textContent = `⚠ Network problem, will retry (${err.message})`;
+              $("recState").textContent = navigator.onLine === false
+                ? `⚠ Offline: ${pending.length} chunk(s) saved on this phone, sending when back online`
+                : `⚠ Network problem, will retry (${err.message})`;
               break;
             }
           }
+          await store.dropChunk(session.session_id, pending[0].seq);
           pending.shift();
           sentCount += 1;
           updateStats();
@@ -365,8 +460,12 @@
       return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
     }
 
-    $("startBtn").addEventListener("click", async () => {
+    $("startBtn").addEventListener("click", () => beginCapture(null));
+
+    async function beginCapture(resume) {
       $("startBtn").disabled = true;
+      $("resumeCard").style.display = "none";
+      $("reviewBox").style.display = "none";
       resultEl.textContent = "Starting…";
       resultJsonEl.style.display = "none";
       try {
@@ -377,10 +476,21 @@
         listCameras();
         opened.video.getVideoTracks()[0]?.addEventListener("ended", () => { if (running) $("finishBtn").click(); });
 
-        session = await postJson("/live/sessions", { source: $("sourceSel").value });
-        seq = 0; sentCount = 0; audioSeconds = 0; pending = []; pcmBuffers = []; speechPending = "";
+        if (resume) {
+          // Same session: keep numbering after the chunks already sent or saved.
+          session = { session_id: resume.session_id, workorder_id: resume.workorder_id };
+          seq = resume.seq || 0;
+          startedAt = resume.started_ms || Date.now();
+          pending = await store.chunks(session.session_id);
+          seq = Math.max(seq, ...pending.map(c => c.seq));
+        } else {
+          session = await postJson("/live/sessions", { source: $("sourceSel").value });
+          seq = 0; pending = [];
+          startedAt = Date.now();
+        }
+        sentCount = 0; audioSeconds = 0; pcmBuffers = []; speechPending = ""; videoBlobs = [];
+        await store.putSession({ ...session, seq, started_ms: startedAt, server: serverBase(), status: "live" });
         running = true;
-        startedAt = Date.now();
         startAudio(opened.audioStreams);
         startCaptions();
         try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
@@ -399,7 +509,21 @@
         stopMedia();
         $("startBtn").disabled = false;
       }
+    }
+
+    // Tell the technician if the phone paused the camera (screen off, switched apps).
+    let hiddenAt = 0;
+    document.addEventListener("visibilitychange", () => {
+      if (!running) return;
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      const gone = Math.round((Date.now() - hiddenAt) / 1000);
+      if (hiddenAt && gone >= 3) {
+        captionsEl.textContent = `⚠ The app was in the background for ${gone} s: that part may be missing. Keep this screen open while recording.`;
+      }
+      hiddenAt = 0;
+      try { navigator.wakeLock?.request("screen").then(l => { wakeLock = l; }); } catch {}
     });
+    window.addEventListener("online", () => { if (session) flush(); });
 
     function stopMedia() {
       running = false;
@@ -425,27 +549,86 @@
       await stopRecorder();  // delivers the last video segment
       await queueChunk();    // last few seconds
       stopMedia();
+      await sendAndBuild();
+    });
+
+    async function sendAndBuild() {
       $("recState").textContent = "Sending the last chunks…";
-      for (let i = 0; i < 5 && pending.length; i++) {
+      for (let i = 0; i < 8 && pending.length; i++) {
         await flush();
-        if (pending.length) await new Promise(r => setTimeout(r, 1500));
+        if (pending.length) await new Promise(r => setTimeout(r, 2000));
       }
-      const unsent = pending.length;
-      $("recState").textContent = "Building the work order…";
+      if (pending.length) {
+        $("recState").textContent = `⚠ ${pending.length} chunk(s) are saved on this phone but not sent yet. ` +
+          "Get a signal, then tap Finish again (or reopen this page and choose Send & build WO).";
+        $("finishBtn").disabled = false;
+        return;
+      }
+      await store.putSession({ ...session, seq, started_ms: startedAt, server: serverBase(), status: "finishing" });
+      $("recState").textContent = "Building the work order… (the AI is going through the recording; this can take a minute)";
+      const sid = encodeURIComponent(session.session_id);
       try {
-        const data = await postJson(`/live/sessions/${encodeURIComponent(session.session_id)}/finish`, {
-          notes: $("notesInput").value.trim() || null
-        });
-        showResult(data.workorder, data.session);
-        $("recState").textContent = unsent ? `Done (⚠ ${unsent} chunk(s) never reached the server)` : "Done";
+        let info;
+        try {
+          info = await postJson(`/live/sessions/${sid}/finish`, { notes: $("notesInput").value.trim() || null });
+        } catch (err) {
+          if (err.status !== 409) throw err;  // already building or built: just wait for it
+          info = { status: "processing" };
+        }
+        const deadline = Date.now() + 15 * 60 * 1000;
+        while (info.status === "processing" && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 2500));
+          try {
+            const res = await fetch(api(`/live/sessions/${sid}`));
+            if (res.ok) info = await res.json();
+          } catch { /* keep polling through short network drops */ }
+        }
+        if (info.status === "failed") throw new Error(info.error || "the server could not build the work order");
+        if (info.status !== "finished") throw new Error("still building; tap Finish again in a minute");
+        showResult(info.workorder, info);
+        $("recState").textContent = "Done";
+        await store.forget(session.session_id);
       } catch (err) {
         resultEl.textContent = `Finish failed: ${err.message}`;
-        $("recState").textContent = "Error";
-        $("finishBtn").disabled = false;  // allow retrying the finish
+        $("recState").textContent = "Error: tap Finish to try again";
+        $("finishBtn").disabled = false;
         return;
       }
       session = null;
       $("startBtn").disabled = false;
+    }
+
+    // ---- resume an unfinished capture after a reload / crash ---------------------
+    let resumeMeta = null;
+    (async () => {
+      const metas = ((await store.sessions()) || []).sort((a, b) => (b.started_ms || 0) - (a.started_ms || 0));
+      if (!metas.length) return;
+      resumeMeta = metas[0];
+      const unsent = (await store.chunks(resumeMeta.session_id)).length;
+      $("resumeText").textContent =
+        `Work order ${resumeMeta.workorder_id}, started ${new Date(resumeMeta.started_ms).toLocaleString()}: ` +
+        `${unsent} chunk(s) not sent yet.`;
+      if (resumeMeta.server) $("serverUrl").value = resumeMeta.server;
+      $("resumeContinueBtn").style.display = resumeMeta.status === "finishing" ? "none" : "";
+      $("resumeCard").style.display = "block";
+    })();
+
+    $("resumeFinishBtn").addEventListener("click", async () => {
+      if (!resumeMeta) return;
+      $("resumeCard").style.display = "none";
+      $("startBtn").disabled = true;
+      session = { session_id: resumeMeta.session_id, workorder_id: resumeMeta.workorder_id };
+      seq = resumeMeta.seq || 0;
+      startedAt = resumeMeta.started_ms || Date.now();
+      pending = await store.chunks(session.session_id);
+      await sendAndBuild();
+    });
+    $("resumeContinueBtn").addEventListener("click", () => { if (resumeMeta) beginCapture(resumeMeta); });
+    $("resumeDiscardBtn").addEventListener("click", async () => {
+      if (!resumeMeta || !confirm("Discard the unsent part of this capture? What already reached the server is kept.")) return;
+      await store.forget(resumeMeta.session_id);
+      $("resumeCard").style.display = "none";
+      resumeMeta = null;
     });
 
     function showResult(wo, info) {
@@ -470,17 +653,118 @@
         box.innerHTML = "<br><b>Recordings saved with this work order:</b>";
         recs.forEach(r => {
           const a = document.createElement("a");
-          a.href = server + r.url;
+          a.href = VFW.withCode(server + r.url);
           a.target = "_blank";
-          a.textContent = `${r.kind === "video" ? "▶ Video" : "♪ Audio"} (${r.duration_sec} s, ${(r.bytes / 1e6).toFixed(1)} MB)`;
+          const secs = r.duration_sec != null ? `${r.duration_sec} s, ` : "";
+          a.textContent = `${r.kind === "video" ? "▶ Video" + (r.part > 1 ? " part " + r.part : "") : "♪ Audio"} (${secs}${(r.bytes / 1e6).toFixed(1)} MB)`;
           box.appendChild(document.createElement("br"));
           box.appendChild(a);
         });
         resultEl.appendChild(box);
       }
       resultJsonEl.textContent = JSON.stringify(wo, null, 2);
+      showReview(wo);
       resultJsonEl.style.display = "block";
     }
+
+    // ---- technician review --------------------------------------------------------
+    const JOB_TYPES = ["general", "inspection", "repair", "machine_wash", "cab_cleaning", "track_service"];
+    let reviewWoId = null;
+
+    function lineEditor(line = {}) {
+      const box = document.createElement("div");
+      box.className = "review-line";
+      const field = (label, key, multiline) => {
+        const wrap = document.createElement("div");
+        const lab = document.createElement("label");
+        lab.textContent = label;
+        const input = document.createElement(multiline ? "textarea" : "input");
+        if (multiline) input.rows = 2;
+        input.dataset.key = key;
+        input.value = line[key] || "";
+        wrap.append(lab, input);
+        return wrap;
+      };
+      const typeWrap = document.createElement("div");
+      const typeLabel = document.createElement("label");
+      typeLabel.textContent = "Type";
+      const type = document.createElement("select");
+      type.dataset.key = "job_type";
+      JOB_TYPES.forEach(t => type.appendChild(new Option(t, t, false, t === (line.job_type || "general"))));
+      typeWrap.append(typeLabel, type);
+      const top = document.createElement("div");
+      top.className = "row";
+      top.append(field("Job title", "title"), typeWrap);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "small";
+      remove.textContent = "Remove this line";
+      remove.addEventListener("click", () => box.remove());
+      box.append(top, field("Complaint", "customer_complaint", true), field("Cause", "cause", true),
+                 field("Correction", "correct", true), remove);
+      return box;
+    }
+
+    function showReview(wo) {
+      reviewWoId = wo["WORKORDER ID"];
+      $("rvMake").value = wo.MAKE || "";
+      $("rvModel").value = wo.MODEL || "";
+      $("rvSerial").value = wo["SERIAL NUMBER"] || "";
+      $("rvLines").replaceChildren(...(wo["JOB LINES"] || []).map(lineEditor));
+      const missing = (wo.missing_info || []).filter(m => !/^(SERIAL NUMBER|MAKE\/MODEL) NOT/.test(m));
+      $("rvMissing").replaceChildren(...missing.map(m => {
+        const lab = document.createElement("label");
+        lab.className = "inline-check";
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.value = m;
+        lab.append(chk, document.createTextNode("Confirmed: " + m));
+        return lab;
+      }));
+      $("rvState").textContent = "";
+      $("reviewBox").style.display = "block";
+    }
+
+    $("rvAddLine").addEventListener("click", () => $("rvLines").appendChild(lineEditor()));
+
+    $("rvSubmit").addEventListener("click", async () => {
+      if (!reviewWoId) return;
+      const job_lines = [...$("rvLines").children].map(box => {
+        const line = {};
+        box.querySelectorAll("[data-key]").forEach(i => { line[i.dataset.key] = i.value.trim() || null; });
+        return line;
+      }).filter(l => l.title);
+      if (!job_lines.length) { $("rvState").textContent = "Add at least one job line with a title."; return; }
+      $("rvSubmit").disabled = true;
+      $("rvState").textContent = "Saving…";
+      try {
+        const res = await fetch(api(`/memory/workorders/${encodeURIComponent(reviewWoId)}/review`), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            make: $("rvMake").value.trim() || null,
+            model: $("rvModel").value.trim() || null,
+            serial_number: $("rvSerial").value.trim() || null,
+            job_lines,
+            resolved_missing_info: [...$("rvMissing").querySelectorAll("input:checked")].map(c => c.value),
+            notes: $("rvNotes").value.trim() || null,
+            reviewer: $("rvReviewer").value.trim() || null
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+        localStorage.setItem("vfw_reviewer", $("rvReviewer").value.trim());
+        const left = (data.missing_info || []).length;
+        $("rvState").textContent = `✓ Saved: ${data["WORKORDER TITLE"]} (${data.status})` +
+          (left ? `. Still to confirm: ${data.missing_info.join("; ")}` : "");
+        resultJsonEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        $("rvState").textContent = `Could not save: ${err.message}`;
+      } finally {
+        $("rvSubmit").disabled = false;
+      }
+    });
+    $("rvReviewer").value = localStorage.getItem("vfw_reviewer") || "";
   </script>
 </body>
 </html>
