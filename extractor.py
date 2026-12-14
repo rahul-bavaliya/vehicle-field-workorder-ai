@@ -2,7 +2,6 @@ import base64
 import json
 import os
 import re
-import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from typing import Any
@@ -237,22 +236,54 @@ def _extract_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]],
     return media_parts, fetch_statuses
 
 
+# Order matters: the first match wins. Word boundaries on both sides keep "cat" from
+# matching inside words such as "Bobcat" or "location".
+KNOWN_MAKES: list[tuple[str, str]] = [
+    (r"\b(?:john\s+deere|jd)\b", "JOHN DEERE"),
+    (r"\bbobcat\b", "BOBCAT"),
+    (r"\b(?:caterpillar|cat)\b", "CATERPILLAR"),
+    (r"\bkubota\b", "KUBOTA"),
+    (r"\bkomatsu\b", "KOMATSU"),
+    (r"\btakeuchi\b", "TAKEUCHI"),
+    (r"\bvolvo\b", "VOLVO"),
+    (r"\bcase\b(?=\s+[A-Z]{0,3}\d)", "CASE"),  # "Case 580", not "in case"
+    (r"\bford\b", "FORD"),
+]
+
+CAUSE_KEYWORDS = ("mud", "debris", "buildup", "built up", "leak", "seepage", "worn", "crack", "loose", "broken", "damaged")
+CORRECTION_KEYWORDS = ("track removal", "track remov", "clean", "wash", "replace", "tighten", "torque", "repair")
+
+
+def _sentence_with_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
+    """Return the first sentence that mentions one of the keywords."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        lowered = sentence.lower()
+        if any(k in lowered for k in keywords):
+            return sentence
+    return None
+
+
 def _deterministic_extract(text: str) -> dict[str, Any]:
     clean_text = _strip_urls_and_placeholders(text).strip()
     lowered = clean_text.lower()
 
     make = None
-    if re.search(r"\b(?:john\s+deere|jd)\b", clean_text, re.IGNORECASE):
-        make = "JOHN DEERE"
-    elif re.search(r"\bcaterpillar|cat\b", clean_text, re.IGNORECASE):
-        make = "CATERPILLAR"
-    elif re.search(r"\bford\b", clean_text, re.IGNORECASE):
-        make = "FORD"
+    for pattern, name in KNOWN_MAKES:
+        if re.search(pattern, clean_text, re.IGNORECASE):
+            make = name
+            break
 
     model = None
     model_match = re.search(r"\b(333G|135P|320\s*GC|F-?550)\b", clean_text, re.IGNORECASE)
+    if not model_match and make:
+        # Generic fallback: the first token right after the make that contains a digit,
+        # e.g. "BOBCAT T770" -> "T770", "KUBOTA SVL 75" is not matched on purpose.
+        make_word = re.escape(make.split()[-1])
+        model_match = re.search(
+            rf"\b{make_word}\s+([A-Z]{{0,4}}-?\d{{2,5}}[A-Z]{{0,3}})\b", clean_text, re.IGNORECASE
+        )
     if model_match:
-        model = model_match.group(1).upper()
+        model = re.sub(r"\s+", " ", model_match.group(1)).upper()
 
     serial_number = None
     serial_match = re.search(r"\b(?:serial(?:\s+number)?|s/n)\s*(?:is|:)?\s*([A-Z0-9]{8,20})\b", clean_text, re.IGNORECASE)
@@ -270,11 +301,14 @@ def _deterministic_extract(text: str) -> dict[str, Any]:
         complaint = _shorten_to_concise_phrase(clean_text, max_words=7)
 
     cause = None
-    if any(k in lowered for k in ("mud", "debris", "buildup", "leak", "seepage", "worn", "crack", "loose")):
-        cause = _shorten_to_concise_phrase(clean_text, max_words=6)
+    cause_sentence = _sentence_with_keyword(clean_text, CAUSE_KEYWORDS)
+    if cause_sentence:
+        # Use the sentence that states the cause, not the start of the transcript
+        # (which is usually the make/model/serial introduction).
+        cause = _shorten_to_concise_phrase(cause_sentence, max_words=6)
 
     correction = None
-    if any(k in lowered for k in ("track removal", "track remov", "clean", "wash", "replace", "tighten", "torque", "repair")):
+    if any(k in lowered for k in CORRECTION_KEYWORDS):
         correction = short_job
 
     return {
@@ -419,15 +453,20 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
                 source = "gemini"
             else:
                 source = "fallback_after_error:EmptyResponse"
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, KeyError) as exc:
+        except Exception as exc:  # noqa: BLE001 - any LLM failure must fall back, never 500 the intake
             source = f"fallback_after_error:{type(exc).__name__}"
 
     if not extracted:
         extracted = _deterministic_extract(safe_transcript)
 
-    make_caps = to_all_caps_or_none(extracted.get("make"))
-    model_caps = to_all_caps_or_none(extracted.get("model"))
-    serial_caps = to_all_caps_or_none(extracted.get("serial_number"))
+    # Values the WMS/capture payload already provides are kept when extraction finds nothing.
+    make_caps = to_all_caps_or_none(extracted.get("make")) or to_all_caps_or_none(asset.get("make"))
+    model_caps = to_all_caps_or_none(extracted.get("model")) or to_all_caps_or_none(asset.get("model"))
+    serial_caps = (
+        to_all_caps_or_none(extracted.get("serial_number"))
+        or to_all_caps_or_none(asset.get("serial_number"))
+        or to_all_caps_or_none(asset.get("vin"))
+    )
 
     raw_complaint = to_all_caps_or_none(extracted.get("customer_complaint"))
     complaint_caps = (
@@ -454,7 +493,10 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     asset["make"] = make_caps
     asset["model"] = model_caps
     asset["serial_number"] = serial_caps
-    asset["make_model_year"] = " ".join(p for p in [make_caps, model_caps] if p) or None
+    asset["make_model_year"] = (
+        " ".join(p for p in [make_caps, model_caps] if p)
+        or to_all_caps_or_none(asset.get("make_model_year"))
+    )
 
     workorder["title"] = title_caps
     workorder["status"] = workorder.get("status") or "draft"

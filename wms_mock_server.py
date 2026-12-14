@@ -5,11 +5,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from extractor import extract_workorder_enrichment, to_all_caps_or_none
-from memory.store import ContextMemoryStore
+from memory.store import ContextMemoryStore, InvalidIdError, slugify_id, validate_id
 
 app = FastAPI(title="WMS Mock Receiver & Context Memory")
 
@@ -32,7 +33,7 @@ DATA_URL_RE = re.compile(r"^data:image/(?P<ext>[a-zA-Z0-9+.-]+);base64,(?P<b64>.
 
 class LiveObservationUpdate(BaseModel):
     obs_id: str | None = None
-    source_type: str = Field(default="text", pattern="^(audio|image|text|fused)$")
+    source_type: str = Field(default="text", pattern="^(audio|image|video|text|fused)$")
     subject: str | None = None
     observation: str
     cause: str | None = None
@@ -43,6 +44,9 @@ class LiveObservationUpdate(BaseModel):
     media_uri: str | None = None
     workorder_status: str | None = None
     resolve_missing_info: list[str] = Field(default_factory=list)
+    # Earlier observations that this update resolves (e.g. the closeout note resolves the
+    # findings captured from the glasses/video).
+    resolves_obs_ids: list[str] = Field(default_factory=list)
     force_close: bool = False
 
 
@@ -50,7 +54,7 @@ def save_observation_images(payload: dict[str, Any]) -> list[str]:
     saved_paths: list[str] = []
     wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
     ctx_meta = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
-    wo_id = wo_meta.get("workorder_id") or "unknown_wo"
+    wo_id = validate_id(wo_meta.get("workorder_id") or "unknown_wo", "workorder_id")
     observations = ctx_meta.get("observations", [])
 
     if not isinstance(observations, list):
@@ -75,7 +79,7 @@ def save_observation_images(payload: dict[str, Any]) -> list[str]:
         except Exception:
             continue
 
-        obs_id = obs.get("obs_id") or f"obs-{idx:03d}"
+        obs_id = slugify_id(obs.get("obs_id"), f"obs-{idx:03d}")
         target_dir = DATA_DIR / wo_id
         target_dir.mkdir(parents=True, exist_ok=True)
         img_path = target_dir / f"{obs_id}.{ext}"
@@ -89,7 +93,7 @@ def save_observation_images(payload: dict[str, Any]) -> list[str]:
 
 
 @app.get("/")
-async def root():
+def root():
     return {
         "status": "ok",
         "endpoints": [
@@ -115,6 +119,17 @@ async def receive_workorder(request: Request):
 
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="Payload root must be a JSON object")
+
+    # Extraction (LLM + media downloads) and file writes block, so run them off the event loop.
+    try:
+        return await run_in_threadpool(_process_workorder, payload)
+    except InvalidIdError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _process_workorder(payload: dict[str, Any]) -> dict[str, Any]:
+    wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
+    validate_id(wo_meta.get("workorder_id") or "wo-unknown", "workorder_id")
 
     payload = extract_workorder_enrichment(payload)
     saved_images = save_observation_images(payload)
@@ -154,7 +169,7 @@ async def receive_workorder(request: Request):
 
 
 @app.get("/memory/workorders/{workorder_id}/briefing")
-async def get_briefing(workorder_id: str):
+def get_briefing(workorder_id: str):
     briefing = store.build_pre_job_briefing(workorder_id)
     if not briefing:
         raise HTTPException(status_code=404, detail=f"No context memory found for workorder {workorder_id}")
@@ -162,7 +177,7 @@ async def get_briefing(workorder_id: str):
 
 
 @app.post("/memory/workorders/{workorder_id}/observations")
-async def append_observation(workorder_id: str, update: LiveObservationUpdate):
+def append_observation(workorder_id: str, update: LiveObservationUpdate):
     wo = store.get_workorder_memory(workorder_id)
     if not wo:
         raise HTTPException(status_code=404, detail=f"Workorder {workorder_id} not found in memory")
@@ -177,7 +192,10 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
         update.observation if update.state == "resolved" else summary_info.get("correct")
     )
 
-    obs_parts = [f"CUSTOMER COMPLAINT: {complaint_caps}"]
+    # Keep what the technician actually said/typed; the summary lines follow it.
+    note_caps = to_all_caps_or_none(update.observation)
+    obs_parts = [f"NOTE: {note_caps}"] if note_caps else []
+    obs_parts.append(f"CUSTOMER COMPLAINT: {complaint_caps}")
     if cause_caps:
         obs_parts.append(f"CAUSE: {cause_caps}")
     if correct_caps:
@@ -193,6 +211,7 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
         "confidence": update.confidence,
         "state": update.state,
         "supersedes_obs_id": update.supersedes_obs_id,
+        "resolves_obs_ids": update.resolves_obs_ids,
     }
 
     synthetic_payload = {
@@ -220,18 +239,13 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
         },
     }
 
-    updated = store.ingest_payload(synthetic_payload)
-    if update.resolve_missing_info:
-        updated["missing_info"] = [
-            m for m in updated.get("missing_info", []) if m not in set(update.resolve_missing_info)
-        ]
-        store._wo_path(workorder_id).write_text(json.dumps(updated, indent=2), encoding="utf-8")
+    updated = store.ingest_payload(synthetic_payload, resolved_missing_info=update.resolve_missing_info)
 
     if update.workorder_status == "closed":
         report = store.build_closeout_report(workorder_id)
         if report and not report["ready_to_close"] and not update.force_close:
             updated["status"] = "pending_review"
-            store._wo_path(workorder_id).write_text(json.dumps(updated, indent=2), encoding="utf-8")
+            store.save_workorder_memory(updated)
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -244,7 +258,7 @@ async def append_observation(workorder_id: str, update: LiveObservationUpdate):
 
 
 @app.get("/memory/workorders/{workorder_id}/closeout")
-async def get_closeout(workorder_id: str):
+def get_closeout(workorder_id: str):
     report = store.build_closeout_report(workorder_id)
     if not report:
         raise HTTPException(status_code=404, detail=f"No context memory found for workorder {workorder_id}")
@@ -252,5 +266,5 @@ async def get_closeout(workorder_id: str):
 
 
 @app.get("/memory/assets/{asset_id}")
-async def get_asset(asset_id: str):
+def get_asset(asset_id: str):
     return store.get_asset_memory(asset_id)

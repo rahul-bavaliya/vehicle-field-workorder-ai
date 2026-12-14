@@ -511,8 +511,25 @@
       const outEl = document.getElementById("execOutput");
       if (!text) return;
 
-      if (nextStatus === "closed" && !confirm(`Confirm closing workorder ${woId}?`)) {
-        return;
+      // Closing resolves the findings that are still open (captured from glasses/video),
+      // otherwise closeout is always blocked by them.
+      let resolvesObsIds = [];
+      if (nextStatus === "closed") {
+        try {
+          const reportRes = await fetch(`${baseServerUrl()}/memory/workorders/${encodeURIComponent(woId)}/closeout`);
+          if (reportRes.ok) {
+            const report = await reportRes.json();
+            resolvesObsIds = (report.blockers?.open_observations || []).map(o => o.obs_id).filter(Boolean);
+          }
+        } catch (err) {
+          console.warn("Could not load open observations before closing:", err);
+        }
+        const openNote = resolvesObsIds.length
+          ? `\n\nThis will mark ${resolvesObsIds.length} open observation(s) as resolved: ${resolvesObsIds.join(", ")}`
+          : "";
+        if (!confirm(`Confirm closing workorder ${woId}?${openNote}`)) {
+          return;
+        }
       }
 
       try {
@@ -524,6 +541,7 @@
             observation: text,
             state: nextStatus === "closed" ? "resolved" : "in_progress",
             supersedes_obs_id: supId,
+            resolves_obs_ids: resolvesObsIds,
             workorder_status: nextStatus,
             force_close: forceClose
           })

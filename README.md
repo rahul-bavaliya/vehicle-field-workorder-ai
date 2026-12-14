@@ -1,1 +1,47 @@
 # vehicle-field-workorder-ai
+
+Demo: turn what a technician sees and says (Meta glasses / phone video, photos, voice) into a clean, ALL CAPS draft work order, then keep it up to date in the field until closeout.
+
+## Flow
+
+1. **Capture** (`capture-ui/index.html`): record or paste the transcript, attach a photo, audio or video (frames are pulled from the video in the browser), or paste media links. Press **Send** to post the payload to `POST /wms/workorders`. If the server can't be reached the payload is queued in the browser and can be retried.
+2. **Extract** (`extractor.py`): pulls MAKE, MODEL, SERIAL NUMBER, WORKORDER TITLE, CUSTOMER COMPLAINT, CAUSE and CORRECT from the transcript and media. With `ENABLE_LLM_EXTRACTION=1` and `GEMINI_API_KEY` set it calls Gemini with the media attached; otherwise (or if the call fails) it uses deterministic rules. PII (emails, phone numbers) is redacted.
+3. **Context memory** (`memory/store.py`): the draft is stored per work order (`memory/workorders/<id>.json`) and per asset (`memory/assets/<id>.json`).
+4. **Execute**: `GET /memory/workorders/{id}/briefing` for the pre-job briefing, `POST /memory/workorders/{id}/observations` for live notes (supersede an older observation with `supersedes_obs_id`, resolve earlier ones with `resolves_obs_ids`, clear questions with `resolve_missing_info`).
+5. **Close out**: `GET /memory/workorders/{id}/closeout` shows blockers. Posting `workorder_status: "closed"` is refused (409, status set to `pending_review`) while observations or missing info are still open, unless `force_close` is set. The capture UI resolves the open observations when you close, after you confirm.
+
+See `docs/context-memory-design.md` for the memory design and `schemas/workorder_context.schema.json` for the payload.
+
+## Run it
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn wms_mock_server:app --reload --port 8000
+```
+
+Open `capture-ui/index.html` in a browser (for a phone on the same network, serve the folder with `python -m http.server 5500 -d capture-ui` and set the endpoint field to `http://<your-computer-ip>:8000/wms/workorders`).
+
+Try it without the UI:
+
+```bash
+curl -s -X POST localhost:8000/wms/workorders -H 'content-type: application/json' \
+  -d @examples/wms_workorder_payload.json
+```
+
+### Optional: Gemini extraction
+
+```bash
+export ENABLE_LLM_EXTRACTION=1
+export GEMINI_API_KEY=...            # never commit this
+export GEMINI_MODEL=<model-name>     # optional, defaults to gemini-3.5-flash-lite
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+Tests write to a temporary folder and never touch `memory/` or `data/`.

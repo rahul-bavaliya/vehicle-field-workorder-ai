@@ -1,7 +1,30 @@
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+class InvalidIdError(ValueError):
+    """Raised when an id cannot be used safely as a file name."""
+
+
+def validate_id(value: str, kind: str = "id") -> str:
+    """Reject ids that could escape the memory folders (e.g. "../../x")."""
+    if not isinstance(value, str) or not _SAFE_ID_RE.match(value) or ".." in value:
+        raise InvalidIdError(
+            f"Invalid {kind} {value!r}: use letters, digits, '.', '_' or '-' (max 128 chars)."
+        )
+    return value
+
+
+def slugify_id(value: str, fallback: str) -> str:
+    """Turn free text (e.g. a serial number or asset id from a payload) into a safe id."""
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "")).strip("-.")
+    slug = slug.replace("..", ".")[:128]
+    return slug or fallback
 
 
 class ContextMemoryStore:
@@ -13,18 +36,25 @@ class ContextMemoryStore:
         self.asset_dir.mkdir(parents=True, exist_ok=True)
 
     def _wo_path(self, workorder_id: str) -> Path:
-        return self.wo_dir / f"{workorder_id}.json"
+        return self.wo_dir / f"{validate_id(workorder_id, 'workorder_id')}.json"
 
     def _asset_path(self, asset_id: str) -> Path:
-        return self.asset_dir / f"{asset_id}.json"
+        return self.asset_dir / f"{validate_id(asset_id, 'asset_id')}.json"
+
+    def save_workorder_memory(self, wo: dict[str, Any]) -> None:
+        self._wo_path(wo["workorder_id"]).write_text(json.dumps(wo, indent=2), encoding="utf-8")
 
     def get_workorder_memory(self, workorder_id: str) -> dict[str, Any] | None:
-        path = self._wo_path(workorder_id)
+        try:
+            path = self._wo_path(workorder_id)
+        except InvalidIdError:
+            return None
         if not path.exists():
             return None
         return json.loads(path.read_text(encoding="utf-8"))
 
     def get_asset_memory(self, asset_id: str) -> dict[str, Any]:
+        asset_id = slugify_id(asset_id, "veh-unknown")
         path = self._asset_path(asset_id)
         if not path.exists():
             return {
@@ -38,7 +68,11 @@ class ContextMemoryStore:
             }
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def ingest_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def ingest_payload(
+        self,
+        payload: dict[str, Any],
+        resolved_missing_info: list[str] | None = None,
+    ) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
         asset_meta = payload.get("asset") if isinstance(payload.get("asset"), dict) else {}
@@ -46,8 +80,10 @@ class ContextMemoryStore:
         ctx_meta = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
         extraction_meta = payload.get("extraction_meta") if isinstance(payload.get("extraction_meta"), dict) else {}
 
-        wo_id = wo_meta.get("workorder_id") or "wo-unknown"
-        asset_id = asset_meta.get("asset_id") or asset_meta.get("serial_number") or "veh-unknown"
+        wo_id = validate_id(wo_meta.get("workorder_id") or "wo-unknown", "workorder_id")
+        asset_id = slugify_id(
+            asset_meta.get("asset_id") or asset_meta.get("serial_number"), "veh-unknown"
+        )
         draft_ts = (
             payload.get("workorder_draft_timestamp")
             or wo_meta.get("workorder_draft_timestamp")
@@ -72,6 +108,9 @@ class ContextMemoryStore:
             "draft_memory": payload.get("draft_memory") or {},
             "extraction_meta": extraction_meta,
         }
+
+        # Keep one asset per workorder: live updates must not move it to another asset file.
+        asset_id = slugify_id(existing.get("asset_id"), asset_id)
 
         if not isinstance(existing.get("asset"), dict):
             existing["asset"] = {}
@@ -117,6 +156,13 @@ class ContextMemoryStore:
                 if prev_id and prev_id in obs_by_id:
                     obs_by_id[prev_id]["state"] = "superseded"
 
+                # A resolving observation (e.g. the closeout note) can close earlier open ones.
+                for resolved_id in clean_obs.get("resolves_obs_ids") or []:
+                    prev = obs_by_id.get(resolved_id)
+                    if prev and prev.get("state") in ("unverified", "in_progress"):
+                        prev["state"] = "resolved"
+                        prev["resolved_by_obs_id"] = clean_obs.get("obs_id")
+
                 obs_id = clean_obs.get("obs_id")
                 if obs_id:
                     obs_by_id[obs_id] = clean_obs
@@ -127,7 +173,10 @@ class ContextMemoryStore:
 
         existing_missing = existing.get("missing_info") if isinstance(existing.get("missing_info"), list) else []
         incoming_missing = ctx_meta.get("missing_info") if isinstance(ctx_meta.get("missing_info"), list) else []
-        existing["missing_info"] = list(dict.fromkeys(existing_missing + incoming_missing))
+        resolved_missing = set(resolved_missing_info or [])
+        existing["missing_info"] = [
+            m for m in dict.fromkeys(existing_missing + incoming_missing) if m not in resolved_missing
+        ]
         existing["updated_at"] = now
 
         active_obs = [o for o in existing["observations"] if o.get("state") != "superseded"]
@@ -146,7 +195,7 @@ class ContextMemoryStore:
             "missing_info": existing["missing_info"],
         }
 
-        self._wo_path(wo_id).write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        self.save_workorder_memory(existing)
 
         asset_mem = self.get_asset_memory(asset_id)
         for k in ("make", "model", "serial_number"):
