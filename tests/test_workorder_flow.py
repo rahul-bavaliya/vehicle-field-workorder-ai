@@ -140,3 +140,16 @@ def test_example_payload_keeps_asset_details_from_wms(client):
     asset = client.get("/memory/assets/veh-unit-104").json()
     assert asset["workorder_ids"] == ["wo-20261209-001"]
     assert asset["make"] == "FORD"
+
+
+def test_job_lines_flow_through_briefing_update_and_closeout(client):
+    payload = _capture_payload()
+    payload["summary"]["primary_symptom"] = "Wash the machine, it is full of mud. Then inspect the tracks. Also clean the cab mats."
+    res = client.post("/wms/workorders", json=payload)
+    assert [line["job_type"] for line in res.json()["JOB LINES"]] == ["machine_wash", "inspection", "cab_cleaning"]
+
+    client.post("/memory/workorders/wo-test-1/observations", json={"observation": "washed"})
+    briefing = client.get("/memory/workorders/wo-test-1/briefing").json()
+    assert len(briefing["JOB LINES"]) == 3
+    assert len(briefing["draft_memory"]["job_lines"]) == 3
+    assert len(client.get("/memory/workorders/wo-test-1/closeout").json()["JOB LINES"]) == 3
