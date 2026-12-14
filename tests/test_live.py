@@ -44,7 +44,7 @@ def test_live_session_becomes_a_work_order_from_captions(client, tmp_path):
     # A chunk resent after a timeout is not stored twice.
     assert send(client, sid, 2, frame=JPEG).json()["chunks"] == 2
 
-    res = client.post(f"/live/sessions/{sid}/finish", json={"notes": "Customer wants it by Friday"})
+    res = client.post(f"/live/sessions/{sid}/finish?wait=true", json={"notes": "Customer wants it by Friday"})
     assert res.status_code == 200, res.text
     wo = res.json()["workorder"]
     assert wo["WORKORDER ID"] == wo_id
@@ -69,9 +69,9 @@ def test_live_session_becomes_a_work_order_from_captions(client, tmp_path):
 def test_finished_session_rejects_more_chunks_and_second_finish(client):
     sid = start(client)["session_id"]
     send(client, sid, 1, speech_text="inspect the machine")
-    assert client.post(f"/live/sessions/{sid}/finish").status_code == 200
+    assert client.post(f"/live/sessions/{sid}/finish?wait=true").status_code == 200
     assert send(client, sid, 2, speech_text="more").status_code == 409
-    assert client.post(f"/live/sessions/{sid}/finish").status_code == 409
+    assert client.post(f"/live/sessions/{sid}/finish?wait=true").status_code == 409
 
 
 @pytest.mark.parametrize("chunk, message", [
@@ -92,12 +92,12 @@ def test_bad_chunks_are_rejected(client, chunk, message):
 def test_unknown_or_unsafe_session_is_404(client):
     assert client.get("/live/sessions/live-404").status_code == 404
     assert send(client, "..%2F..%2Fetc", 1, speech_text="x").status_code == 404
-    assert client.post("/live/sessions/live-404/finish").status_code == 404
+    assert client.post("/live/sessions/live-404/finish?wait=true").status_code == 404
 
 
 def test_empty_session_cannot_finish(client):
     sid = start(client)["session_id"]
-    assert client.post(f"/live/sessions/{sid}/finish").status_code == 422
+    assert client.post(f"/live/sessions/{sid}/finish?wait=true").status_code == 422
 
 
 def test_ai_gets_one_merged_audio_and_spread_key_frames(client, monkeypatch):
@@ -122,7 +122,7 @@ def test_ai_gets_one_merged_audio_and_spread_key_frames(client, monkeypatch):
     sid = start(client, source="tab")["session_id"]
     for seq in range(1, 21):
         assert send(client, sid, seq, t_sec=seq * 5, frame=JPEG, audio=wav_data_url(0.5)).status_code == 200
-    wo = client.post(f"/live/sessions/{sid}/finish").json()["workorder"]
+    wo = client.post(f"/live/sessions/{sid}/finish?wait=true").json()["workorder"]
 
     parts = sent["body"]["contents"][0]["parts"]
     mimes = [p["inline_data"]["mime_type"] for p in parts if "inline_data" in p]
@@ -167,7 +167,7 @@ def test_png_frame_is_stored_and_sent_as_png(client, tmp_path):
     service = client.app.state.live
     assert isinstance(service, LiveSessionService)
     session = service._load(sid)
-    media, _ = service._media_for_ai(service._dir(sid), session["chunks"], None, {})
+    media, _ = service._media_for_ai(service._dir(sid), session["chunks"], None, [], sid)
     assert [m["mime_type"] for m in media] == ["image/png"]
 
 
@@ -185,7 +185,7 @@ def test_recording_is_saved_and_linked_from_the_work_order(client, tmp_path):
     send(client, sid, 2, t_sec=10, frame=JPEG, audio=wav_data_url(), video=webm(b"cluster-2"))
     # A late copy of an earlier segment must not be appended after a newer one.
     send(client, sid, 0, video=webm(b"late"))
-    res = client.post(f"/live/sessions/{sid}/finish").json()
+    res = client.post(f"/live/sessions/{sid}/finish?wait=true").json()
 
     folder = tmp_path / "data" / "live" / sid
     assert (folder / "recording.webm").read_bytes() == WEBM_HEAD + b"cluster-2"
@@ -237,6 +237,135 @@ def test_small_recording_is_sent_to_the_ai_with_fewer_frames(client, monkeypatch
     for seq in range(1, 11):
         send(client, sid, seq, t_sec=seq * 5, frame=JPEG, audio=wav_data_url(0.2),
              video=webm(WEBM_HEAD if seq == 1 else b"cluster"))
-    client.post(f"/live/sessions/{sid}/finish")
+    client.post(f"/live/sessions/{sid}/finish?wait=true")
     mimes = [p["inline_data"]["mime_type"] for p in sent["body"]["contents"][0]["parts"] if "inline_data" in p]
     assert mimes == ["audio/wav", "video/webm"] + ["image/jpeg"] * 4
+
+
+def _fake_gemini(monkeypatch, answer=None):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    sent = {}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        sent["body"] = json.loads(req.data.decode())
+        reply = answer or {"job_lines": [{"job_type": "inspection", "title": "Inspect"}]}
+        return Resp(json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(reply)}]}}]}).encode())
+
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
+    return sent
+
+
+def test_finish_runs_in_the_background_and_can_be_polled(client):
+    import time
+
+    sid = start(client)["session_id"]
+    send(client, sid, 1, frame=JPEG, speech_text="wash the machine and clean the cab")
+    res = client.post(f"/live/sessions/{sid}/finish")
+    assert res.status_code == 200 and res.json()["status"] in ("processing", "finished")
+    for _ in range(50):
+        info = client.get(f"/live/sessions/{sid}").json()
+        if info["status"] != "processing":
+            break
+        time.sleep(0.05)
+    assert info["status"] == "finished"
+    assert [line["job_type"] for line in info["workorder"]["JOB LINES"]] == ["machine_wash", "cab_cleaning"]
+
+
+def test_failed_finish_is_reported_and_can_be_retried(client, monkeypatch):
+    from app.services import live
+
+    sid = start(client)["session_id"]
+    send(client, sid, 1, speech_text="inspect the machine")
+    calls = {"n": 0}
+    real = live.LiveSessionService._build_workorder
+
+    def flaky(self, session_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk full")
+        return real(self, session_id)
+
+    monkeypatch.setattr(live.LiveSessionService, "_build_workorder", flaky)
+    failed = client.post(f"/live/sessions/{sid}/finish?wait=true").json()
+    assert failed["status"] == "failed" and "disk full" in failed["error"]
+    done = client.post(f"/live/sessions/{sid}/finish?wait=true").json()
+    assert done["status"] == "finished" and "error" not in done
+
+
+def test_interrupted_finish_can_be_retried_after_a_while(client, monkeypatch):
+    sid = start(client)["session_id"]
+    send(client, sid, 1, speech_text="inspect the machine")
+    service = client.app.state.live
+    session = service._load(sid)
+    session.update(status="processing", processing_since=0)  # server died mid-finish long ago
+    service._save(session)
+    assert client.post(f"/live/sessions/{sid}/finish?wait=true").json()["status"] == "finished"
+    session = service._load(sid)
+    import time
+    session.update(status="processing", processing_since=time.time())
+    service._save(session)
+    assert client.post(f"/live/sessions/{sid}/finish?wait=true").status_code == 409
+
+
+def test_large_recording_goes_through_the_files_api(client, monkeypatch):
+    from app.services import live
+
+    sent = _fake_gemini(monkeypatch)
+    monkeypatch.setattr(live, "MAX_INLINE_FOR_AI", 2_000_010)  # anything is "too big" to inline
+    uploads = []
+
+    def fake_upload(path, mime_type, api_key, display_name="capture", **kw):
+        uploads.append((Path(path).name, mime_type, api_key))
+        return f"https://generativelanguage.googleapis.com/v1beta/files/{len(uploads)}"
+
+    monkeypatch.setattr(live.gemini, "upload_file", fake_upload)
+    sid = start(client)["session_id"]
+    send(client, sid, 1, frame=JPEG, audio=wav_data_url(), video=webm(WEBM_HEAD))
+    send(client, sid, 2, frame=JPEG, audio=wav_data_url(), video=webm(b"cluster-2"))
+    info = client.post(f"/live/sessions/{sid}/finish?wait=true").json()
+
+    assert uploads == [("recording.webm", "video/webm", "test-key")]
+    parts = sent["body"]["contents"][0]["parts"]
+    assert {"file_data": {"mime_type": "video/webm",
+                          "file_uri": "https://generativelanguage.googleapis.com/v1beta/files/1"}} in parts
+    assert [p["inline_data"]["mime_type"] for p in parts if "inline_data" in p] == ["image/jpeg"] * 2
+    assert info["workorder"]["extraction"]["media_analyzed"] is True
+    assert info["ai_input"] == "Full video sent to the AI (Files API)."
+
+
+def test_failed_upload_falls_back_to_audio_and_stills(client, monkeypatch):
+    from app.services import live
+
+    sent = _fake_gemini(monkeypatch)
+    monkeypatch.setattr(live, "MAX_INLINE_FOR_AI", 2_000_010)
+
+    def broken_upload(*a, **k):
+        raise live.gemini.LLMError("Gemini Files API HTTP 403")
+
+    monkeypatch.setattr(live.gemini, "upload_file", broken_upload)
+    sid = start(client)["session_id"]
+    send(client, sid, 1, frame=JPEG, audio=wav_data_url(), video=webm(WEBM_HEAD))
+    info = client.post(f"/live/sessions/{sid}/finish?wait=true").json()
+    mimes = [p["inline_data"]["mime_type"] for p in sent["body"]["contents"][0]["parts"] if "inline_data" in p]
+    assert mimes == ["audio/wav", "image/jpeg"]
+    assert "could not be uploaded" in info["ai_input"]
+
+
+def test_recording_restarted_after_reload_becomes_a_second_part(client, tmp_path):
+    sid = start(client)["session_id"]
+    send(client, sid, 1, video=webm(WEBM_HEAD))
+    send(client, sid, 2, video=webm(b"cluster-2"))
+    send(client, sid, 3, video=webm(WEBM_HEAD + b"-after-reload"))
+    res = client.post(f"/live/sessions/{sid}/finish?wait=true").json()
+    videos = [r for r in res["workorder"]["RECORDINGS"] if r["kind"] == "video"]
+    assert [(v["part"], v["url"].rsplit("/", 2)[-2:]) for v in videos] == [
+        (1, [sid, "recording"]), (2, ["recording", "2"])]
+    assert client.get(f"/live/sessions/{sid}/recording/2").content == WEBM_HEAD + b"-after-reload"
+    assert client.get(f"/live/sessions/{sid}/recording/3").status_code == 404

@@ -2,8 +2,10 @@
 import json
 import os
 import re
+import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 
@@ -121,3 +123,75 @@ def llm_settings() -> tuple[str, str, str | None]:
     if not api_key:
         return api_key, model, "no GEMINI_API_KEY set"
     return api_key, model, None
+
+
+GEMINI_FILES_UPLOAD_URL = "https://generativelanguage.googleapis.com/upload/v1beta/files"
+GEMINI_FILES_URL = "https://generativelanguage.googleapis.com/v1beta/"
+
+
+def upload_file(
+    path: str,
+    mime_type: str,
+    api_key: str,
+    display_name: str = "capture",
+    wait_seconds: float = 300,
+    poll_seconds: float = 3,
+) -> str:
+    """Upload a large file (e.g. a long walkaround video) with the Gemini Files API and return its
+    file_uri once Gemini has finished processing it. Files are deleted by Google after 48 hours;
+    the original stays in the data directory. Raises LLMError."""
+    size = Path(path).stat().st_size
+    headers = {
+        "x-goog-api-key": api_key,
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": str(size),
+        "X-Goog-Upload-Header-Content-Type": mime_type,
+        "Content-Type": "application/json",
+    }
+    try:
+        start = urllib.request.Request(
+            GEMINI_FILES_UPLOAD_URL,
+            data=json.dumps({"file": {"display_name": display_name[:100]}}).encode(),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(start, timeout=60) as resp:
+            upload_url = resp.headers.get("x-goog-upload-url")
+        if not upload_url:
+            raise LLMError("Gemini Files API gave no upload URL")
+        with open(path, "rb") as fh:
+            send = urllib.request.Request(
+                upload_url,
+                data=fh.read(),
+                headers={
+                    "Content-Length": str(size),
+                    "X-Goog-Upload-Offset": "0",
+                    "X-Goog-Upload-Command": "upload, finalize",
+                },
+                method="POST",
+            )
+        with urllib.request.urlopen(send, timeout=600) as resp:
+            info = json.loads(resp.read().decode("utf-8")).get("file") or {}
+        name, uri, state = info.get("name"), info.get("uri"), info.get("state")
+        if not (name and uri):
+            raise LLMError("Gemini Files API returned no file uri")
+
+        # Videos are processed before they can be used: wait for ACTIVE.
+        deadline = time.monotonic() + wait_seconds
+        while state not in (None, "ACTIVE"):
+            if state == "FAILED":
+                raise LLMError("Gemini could not process the uploaded file")
+            if time.monotonic() > deadline:
+                raise LLMError("Gemini is still processing the uploaded file; try again later")
+            time.sleep(poll_seconds)
+            check = urllib.request.Request(GEMINI_FILES_URL + name, headers={"x-goog-api-key": api_key})
+            with urllib.request.urlopen(check, timeout=30) as resp:
+                state = json.loads(resp.read().decode("utf-8")).get("state")
+        return uri
+    except urllib.error.HTTPError as exc:
+        raise LLMError(f"Gemini Files API HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise LLMError(f"Gemini Files API network error: {exc.reason}") from exc
+    except (OSError, ValueError) as exc:
+        raise LLMError(f"Gemini Files API failed: {type(exc).__name__}") from exc
