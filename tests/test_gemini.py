@@ -5,8 +5,8 @@ import urllib.error
 
 import pytest
 
-import extractor
-from extractor import extract_workorder_enrichment
+from app.extraction import gemini, media
+from app.extraction.pipeline import extract_workorder_enrichment
 
 TRANSCRIPT = "Wash the excavator, the tracks are full of mud, and clean the cab."
 
@@ -62,7 +62,7 @@ def ai_on(monkeypatch):
                 raise error
             return _FakeResponse(reply)
 
-        monkeypatch.setattr(extractor.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(gemini.urllib.request, "urlopen", fake_urlopen)
         return sent
 
     return install
@@ -131,7 +131,7 @@ def test_ai_can_be_switched_off_even_with_a_key(ai_on, monkeypatch):
 
 def test_oversized_media_is_skipped_not_sent(ai_on, monkeypatch):
     sent = ai_on(_gemini_reply({"job_lines": [{"title": "wash"}]}))
-    monkeypatch.setattr(extractor, "MAX_TOTAL_INLINE_BYTES", 5)
+    monkeypatch.setattr(media, "MAX_TOTAL_INLINE_BYTES", 5)
     meta = extract_workorder_enrichment(_payload())["extraction_meta"]
     assert all("inline_data" not in p for p in sent["body"]["contents"][0]["parts"])
     assert all(s.endswith("skipped_request_size_limit") for s in meta["media_sent"])

@@ -1,0 +1,28 @@
+"""HTTP request models."""
+from pydantic import AliasChoices, BaseModel, Field
+
+
+class LiveObservationUpdate(BaseModel):
+    obs_id: str | None = None
+    source_type: str = Field(default="text", pattern="^(audio|image|video|text|fused)$")
+    # What the technician said or typed. "observation" is still accepted from older clients.
+    text: str = Field(validation_alias=AliasChoices("text", "observation"), min_length=1)
+    # Optional cause/correction found in the field, applied to job line `line_no` (default 1).
+    line_no: int | None = Field(default=None, ge=1)
+    cause: str | None = None
+    correct: str | None = None
+    # Asset details read in the field (e.g. the serial plate once the mud is washed off).
+    serial_number: str | None = None
+    make: str | None = None
+    model: str | None = None
+    state: str = Field(default="in_progress", pattern="^(unverified|in_progress|resolved|superseded)$")
+    supersedes_obs_id: str | None = None
+    media_uri: str | None = None
+    workorder_status: str | None = Field(
+        default=None, pattern="^(draft|open|in_progress|pending_review|closed)$"
+    )
+    resolve_missing_info: list[str] = Field(default_factory=list)
+    # Earlier observations that this update resolves (e.g. the closeout note resolves the
+    # findings captured from the glasses/video).
+    resolves_obs_ids: list[str] = Field(default_factory=list)
+    force_close: bool = False

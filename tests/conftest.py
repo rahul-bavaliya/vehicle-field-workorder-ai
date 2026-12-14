@@ -10,16 +10,12 @@ sys.path.insert(0, str(ROOT))
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
-    """App client that writes memory, images and payloads into a temp folder."""
+    """App client whose data directory is a temp folder (./data inside it)."""
     monkeypatch.delenv("ENABLE_LLM_EXTRACTION", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
 
-    import wms_mock_server as server
-    from memory.store import ContextMemoryStore
+    from app.config import Settings
+    from app.main import create_app
 
-    monkeypatch.setattr(server, "store", ContextMemoryStore(base_dir=tmp_path / "memory"))
-    monkeypatch.setattr(server, "OUT_DIR", tmp_path / "received_wms_payloads")
-    monkeypatch.setattr(server, "DATA_DIR", tmp_path / "data")
-    (tmp_path / "received_wms_payloads").mkdir(exist_ok=True)
-    (tmp_path / "data").mkdir(exist_ok=True)
-    return TestClient(server.app)
+    return TestClient(create_app(Settings(data_dir=tmp_path / "data")))

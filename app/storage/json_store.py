@@ -1,36 +1,37 @@
+"""File-based storage for work orders and assets (one JSON file each).
+
+Layout under the data directory:
+    workorders/<workorder_id>.json   work order memory (schema v2)
+    assets/<asset_id>.json           asset history across work orders
+
+Writes are atomic (temp file + rename) so a crash never leaves half a file. This store is
+meant for the demo and a single server process; see README "Scaling".
+"""
 import json
-import re
+import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from workorder_schema import SCHEMA_VERSION, header_fields, upgrade_stored_workorder
-
-_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-
-
-class InvalidIdError(ValueError):
-    """Raised when an id cannot be used safely as a file name."""
+from app.schema import SCHEMA_VERSION, upgrade_stored_workorder
+from app.storage.ids import InvalidIdError, slugify_id, validate_id
 
 
-def validate_id(value: str, kind: str = "id") -> str:
-    """Reject ids that could escape the memory folders (e.g. "../../x")."""
-    if not isinstance(value, str) or not _SAFE_ID_RE.match(value) or ".." in value:
-        raise InvalidIdError(
-            f"Invalid {kind} {value!r}: use letters, digits, '.', '_' or '-' (max 128 chars)."
-        )
-    return value
+def write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
-def slugify_id(value: str, fallback: str) -> str:
-    """Turn free text (e.g. a serial number or asset id from a payload) into a safe id."""
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value or "")).strip("-.")
-    slug = slug.replace("..", ".")[:128]
-    return slug or fallback
-
-
-class ContextMemoryStore:
-    def __init__(self, base_dir: Path = Path("memory")) -> None:
+class JsonWorkorderStore:
+    def __init__(self, base_dir: Path) -> None:
         self.base_dir = base_dir
         self.wo_dir = self.base_dir / "workorders"
         self.asset_dir = self.base_dir / "assets"
@@ -44,7 +45,7 @@ class ContextMemoryStore:
         return self.asset_dir / f"{validate_id(asset_id, 'asset_id')}.json"
 
     def save_workorder_memory(self, wo: dict[str, Any]) -> None:
-        self._wo_path(wo["workorder_id"]).write_text(json.dumps(wo, indent=2), encoding="utf-8")
+        write_json_atomic(self._wo_path(wo["workorder_id"]), wo)
 
     def get_workorder_memory(self, workorder_id: str) -> dict[str, Any] | None:
         try:
@@ -75,7 +76,7 @@ class ContextMemoryStore:
         payload: dict[str, Any],
         resolved_missing_info: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Merge a v2 payload (workorder_schema.to_v2) into the work order and asset memory."""
+        """Merge a v2 payload (app.schema.to_v2) into the work order and asset memory."""
         now = datetime.now(timezone.utc).isoformat()
         wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
         asset_meta = payload.get("asset") if isinstance(payload.get("asset"), dict) else {}
@@ -206,71 +207,6 @@ class ContextMemoryStore:
             asset_mem["workorder_ids"].append(wo_id)
         asset_mem["recent_observations"] = (active_obs + asset_mem.get("recent_observations", []))[:25]
         asset_mem["updated_at"] = now
-        self._asset_path(asset_id).write_text(json.dumps(asset_mem, indent=2), encoding="utf-8")
+        write_json_atomic(self._asset_path(asset_id), asset_mem)
 
         return existing
-
-    @staticmethod
-    def header(wo: dict[str, Any]) -> dict[str, Any]:
-        """ALL CAPS header shown on responses, briefing and closeout."""
-        asset = wo.get("asset") or {}
-        derived = header_fields(wo.get("job_lines") or [])
-        return {
-            "MAKE": asset.get("make"),
-            "MODEL": asset.get("model"),
-            "SERIAL NUMBER": asset.get("serial_number"),
-            "WORKORDER ID": wo["workorder_id"],
-            "WORKORDER TITLE": wo.get("title"),
-            "CUSTOMER COMPLAINT": derived["customer_complaint"],
-            "CAUSE": derived["cause"],
-            "CORRECT": derived["correct"],
-            "JOB LINES": wo.get("job_lines") or [],
-        }
-
-    def build_pre_job_briefing(self, workorder_id: str) -> dict[str, Any] | None:
-        wo = self.get_workorder_memory(workorder_id)
-        if not wo:
-            return None
-        asset = self.get_asset_memory(wo["asset_id"])
-        observations = wo.get("observations", [])
-        active_obs = [o for o in observations if o.get("state") != "superseded"]
-        superseded_obs = [o for o in observations if o.get("state") == "superseded"]
-
-        return {
-            **self.header(wo),
-            "status": wo["status"],
-            "transcript": wo.get("transcript"),
-            "missing_info": wo.get("missing_info", []),
-            "active_observations": active_obs,
-            "superseded_observation_count": len(superseded_obs),
-            "prior_workorders_for_asset": [w for w in asset.get("workorder_ids", []) if w != workorder_id],
-            "extraction_meta": wo.get("extraction_meta", {}),
-        }
-
-    def build_closeout_report(self, workorder_id: str) -> dict[str, Any] | None:
-        wo = self.get_workorder_memory(workorder_id)
-        if not wo:
-            return None
-
-        observations = wo.get("observations", [])
-        resolved_obs = [o for o in observations if o.get("state") == "resolved"]
-        superseded_obs = [o for o in observations if o.get("state") == "superseded"]
-        open_obs = [o for o in observations if o.get("state") in ("unverified", "in_progress")]
-        missing_info = wo.get("missing_info", [])
-
-        ready_to_close = len(open_obs) == 0 and len(missing_info) == 0
-        return {
-            **self.header(wo),
-            "status": wo["status"],
-            "ready_to_close": ready_to_close,
-            "blockers": {
-                "open_observations_count": len(open_obs),
-                "open_observations": open_obs,
-                "remaining_missing_info": missing_info,
-            },
-            "summary_counts": {
-                "total_observations": len(observations),
-                "resolved": len(resolved_obs),
-                "superseded": len(superseded_obs),
-            },
-        }
