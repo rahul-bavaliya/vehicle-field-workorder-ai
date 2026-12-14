@@ -1,7 +1,7 @@
 # Context Memory & Workorder Execution Loop
 
 ## Memory Scoping
-- **Workorder Memory (`memory/workorders/<workorder_id>.json`):** Tracks observations, open `missing_info`, symptom summary, and lifecycle status for a specific job.
+- **Workorder Memory (`memory/workorders/<workorder_id>.json`):** Tracks the transcript, job lines (complaint / cause / correction per job), observations, open `missing_info`, and lifecycle status for a specific work order (schema v2, see `workorder_schema.py`).
 - **Asset Memory (`memory/assets/<asset_id>.json`):** Tracks cross-workorder history, unit number, VIN, and recent active observations for a vehicle/asset.
 
 ## Observation Lifecycle

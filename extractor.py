@@ -74,15 +74,14 @@ def clamp_title(title: str, max_len: int = MAX_WO_TITLE_LEN) -> str:
 
 
 def _build_original_source_data(payload: dict[str, Any], captured_at: str) -> dict[str, Any]:
+    """Snapshot of what was captured, before extraction rewrites anything (PII redacted)."""
     workorder = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
     # Preserve if already recorded on an earlier update
     if isinstance(workorder.get("original_source_data"), dict) and workorder["original_source_data"]:
         return workorder["original_source_data"]
 
-    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
-    ctx = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
-    media_inputs = payload.get("media_inputs") if isinstance(payload.get("media_inputs"), dict) else {}
-    raw_obs = ctx.get("observations") if isinstance(ctx.get("observations"), list) else []
+    media = payload.get("media") if isinstance(payload.get("media"), dict) else {}
+    raw_obs = payload.get("observations") if isinstance(payload.get("observations"), list) else []
 
     source_items: list[dict[str, Any]] = []
     for idx, obs in enumerate(raw_obs, start=1):
@@ -94,20 +93,20 @@ def _build_original_source_data(payload: dict[str, Any], captured_at: str) -> di
             "source_type": obs.get("source_type") or "unknown",
             "media_uri": obs.get("media_uri"),
             "has_inline_media": has_inline_media,
-            "raw_text": redact_pii(str(obs.get("observation") or "")).strip() or None,
+            "raw_text": redact_pii(str(obs.get("text") or "")).strip() or None,
             "observed_at": obs.get("observed_at") or captured_at,
         })
 
-    raw_transcript = redact_pii(str(summary.get("primary_symptom") or "")).strip() or None
+    raw_transcript = redact_pii(str(payload.get("transcript") or "")).strip() or None
 
     return {
         "captured_at": captured_at,
-        "schema_version": payload.get("schema_version") or "1.0.0",
+        "schema_version": payload.get("schema_version") or "2.0",
         "transcript": raw_transcript,
         "media_urls": {
-            "video_url": media_inputs.get("video_url"),
-            "audio_url": media_inputs.get("audio_url"),
-            "image_url": media_inputs.get("image_url"),
+            "video_url": media.get("video_url"),
+            "audio_url": media.get("audio_url"),
+            "image_url": media.get("image_url"),
         },
         "sources": source_items,
     }
@@ -192,7 +191,7 @@ def _fetch_remote_media_part(
 def _extract_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     media_parts: list[dict[str, Any]] = []
     fetch_statuses: list[str] = []
-    media_inputs = payload.get("media_inputs") if isinstance(payload.get("media_inputs"), dict) else {}
+    media_inputs = payload.get("media") if isinstance(payload.get("media"), dict) else {}
 
     for key, prefix, fallback_mime in (
         ("image_url", "image/", "image/jpeg"),
@@ -206,8 +205,7 @@ def _extract_media_parts(payload: dict[str, Any]) -> tuple[list[dict[str, Any]],
             if part:
                 media_parts.append(part)
 
-    ctx = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
-    observations = ctx.get("observations") if isinstance(ctx.get("observations"), list) else []
+    observations = payload.get("observations") if isinstance(payload.get("observations"), list) else []
     for obs in observations:
         if not isinstance(obs, dict):
             continue
@@ -551,6 +549,8 @@ def _normalize_job_lines(raw_lines: Any) -> list[dict[str, Any]]:
 
 
 def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
+    """Fill in a v2 work order payload (see workorder_schema.py) in place:
+    asset make/model/serial, workorder title, job_lines and extraction_meta (ALL CAPS)."""
     if not isinstance(payload, dict):
         return payload
 
@@ -565,23 +565,20 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
     asset = payload.get("asset") if isinstance(payload.get("asset"), dict) else {}
     payload["asset"] = asset
 
-    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
-    payload["summary"] = summary
+    observations = payload.get("observations") if isinstance(payload.get("observations"), list) else []
+    payload["observations"] = observations
 
-    ctx = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
-    payload["context_memory"] = ctx
-    observations = ctx.get("observations") if isinstance(ctx.get("observations"), list) else []
-
-    raw_transcript = summary.get("primary_symptom") or ""
+    raw_transcript = payload.get("transcript") or ""
     if not raw_transcript:
-        audio_texts = [
-            _strip_urls_and_placeholders(obs.get("observation", ""))
+        spoken = [
+            _strip_urls_and_placeholders(obs.get("text") or "")
             for obs in observations
-            if isinstance(obs, dict) and obs.get("source_type") in ("audio", "text") and obs.get("observation")
+            if isinstance(obs, dict) and obs.get("source_type") in ("audio", "text")
         ]
-        raw_transcript = " ".join(t for t in audio_texts if t)
+        raw_transcript = " ".join(t for t in spoken if t)
 
     safe_transcript = _strip_urls_and_placeholders(redact_pii(str(raw_transcript).strip()))
+    payload["transcript"] = redact_pii(str(raw_transcript).strip())
 
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     enabled = os.getenv("ENABLE_LLM_EXTRACTION", "0").strip() == "1"
@@ -628,92 +625,47 @@ def extract_workorder_enrichment(payload: dict[str, Any]) -> dict[str, Any]:
         or to_all_caps_or_none(asset.get("vin"))
     )
 
-    raw_complaint = to_all_caps_or_none(extracted.get("customer_complaint"))
-    complaint_caps = (
-        _shorten_to_concise_phrase(raw_complaint, max_words=7)
-        if raw_complaint
-        else _shorten_to_concise_phrase(safe_transcript, max_words=7)
-    )
-
-    cause_caps = to_all_caps_or_none(extracted.get("cause"))
-    if cause_caps:
-        cause_caps = _shorten_to_concise_phrase(cause_caps, max_words=6)
-
-    correct_caps = to_all_caps_or_none(extracted.get("correct"))
-    if correct_caps:
-        correct_caps = _shorten_to_concise_phrase(correct_caps, max_words=6)
-
     job_lines = _normalize_job_lines(extracted.get("job_lines"))
     if not job_lines:
+        # LLM answered without job_lines: one line from its single complaint/cause/correct.
+        raw_complaint = to_all_caps_or_none(extracted.get("customer_complaint"))
+        complaint_caps = _shorten_to_concise_phrase(raw_complaint or safe_transcript, max_words=7)
+        cause_caps = to_all_caps_or_none(extracted.get("cause"))
+        correct_caps = to_all_caps_or_none(extracted.get("correct"))
         job_lines = [{
             "line_no": 1,
             "job_type": "general",
             "title": clamp_title(extracted.get("workorder_title") or complaint_caps, MAX_JOB_TITLE_LEN),
             "customer_complaint": complaint_caps,
-            "cause": cause_caps,
-            "correct": correct_caps,
+            "cause": _shorten_to_concise_phrase(cause_caps, max_words=6) if cause_caps else None,
+            "correct": _shorten_to_concise_phrase(correct_caps, max_words=MAX_CORRECT_WORDS) if correct_caps else None,
         }]
-    if len(job_lines) > 1:
-        # Several jobs in one conversation: the header summarises all of them,
-        # each job keeps its own complaint/cause/correction in job_lines.
-        complaint_caps = "; ".join(line["customer_complaint"] for line in job_lines if line["customer_complaint"])
-        cause_caps = "; ".join(line["cause"] for line in job_lines if line["cause"]) or None
-        correct_caps = "; ".join(line["correct"] for line in job_lines if line["correct"]) or None
-        extracted["workorder_title"] = ", ".join(line["title"] for line in job_lines)
 
     raw_title = workorder.get("title")
     if isinstance(raw_title, str) and _strip_urls_and_placeholders(raw_title.strip()):
         title_caps = clamp_title(redact_pii(raw_title.strip()), MAX_WO_TITLE_LEN)
+    elif len(job_lines) > 1:
+        title_caps = clamp_title(", ".join(line["title"] for line in job_lines), MAX_WO_TITLE_LEN)
     else:
-        candidate_title = extracted.get("workorder_title") or complaint_caps
-        title_caps = clamp_title(candidate_title, MAX_WO_TITLE_LEN)
+        title_caps = clamp_title(extracted.get("workorder_title") or job_lines[0]["title"], MAX_WO_TITLE_LEN)
 
     asset["make"] = make_caps
     asset["model"] = model_caps
     asset["serial_number"] = serial_caps
-    asset["make_model_year"] = (
-        " ".join(p for p in [make_caps, model_caps] if p)
-        or to_all_caps_or_none(asset.get("make_model_year"))
-    )
 
     workorder["title"] = title_caps
     workorder["status"] = workorder.get("status") or "draft"
     workorder["workorder_draft_timestamp"] = now_iso
 
-    summary["primary_symptom"] = complaint_caps
-    summary["customer_complaint"] = complaint_caps
-    summary["cause"] = cause_caps
-    summary["correct"] = correct_caps
-    summary["job_lines"] = job_lines
-
-    obs_parts = [f"CUSTOMER COMPLAINT: {complaint_caps}"]
-    if cause_caps:
-        obs_parts.append(f"CAUSE: {cause_caps}")
-    if correct_caps:
-        obs_parts.append(f"CORRECT: {correct_caps}")
-    formatted_obs = " | ".join(obs_parts)
+    payload["job_lines"] = job_lines
 
     for obs in observations:
         if isinstance(obs, dict):
-            obs["subject"] = (make_caps or model_caps or serial_caps or "ASSET").upper()
-            obs["observation"] = formatted_obs
+            # Keep what was said/seen (redacted, ALL CAPS); the job lines hold the summary.
+            text = re.sub(r"\s+", " ", redact_pii(str(obs.get("text") or ""))).strip()
+            obs["text"] = text.upper() or None
             obs.pop("media_base64", None)
 
-    payload["workorder_draft_timestamp"] = now_iso
-    payload["draft_memory"] = {
-        "workorder_id": workorder.get("workorder_id"),
-        "draft_timestamp": now_iso,
-        "make": make_caps,
-        "model": model_caps,
-        "serial_number": serial_caps,
-        "workorder_title": title_caps,
-        "customer_complaint": complaint_caps,
-        "cause": cause_caps,
-        "correct": correct_caps,
-        "job_lines": job_lines,
-        "original_source_data": original_source_data,
-        "observation_count": len(observations),
-    }
     payload["extraction_meta"] = {
         "source": source,
         "model": used_model,

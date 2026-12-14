@@ -304,9 +304,7 @@
           observed_at: now,
           source_type: "audio",
           media_uri: audioLink || (audioMeta ? `file://${audioMeta.name}` : null),
-          subject: "PENDING_EXTRACTION",
-          observation: transcript || `Audio provided: ${audioLink || (audioMeta ? audioMeta.name : "clip")}`,
-          confidence: 0.85,
+          text: transcript || `Audio provided: ${audioLink || (audioMeta ? audioMeta.name : "clip")}`,
           state: "unverified",
           supersedes_obs_id: null,
           media_base64: audioMode === "file" ? audioDataUrl : null
@@ -319,9 +317,7 @@
           observed_at: now,
           source_type: "image",
           media_uri: imageLink || "inline://photo_capture.jpg",
-          subject: "PENDING_EXTRACTION",
-          observation: "Photo provided for extraction",
-          confidence: 0.85,
+          text: "Photo provided for extraction",
           state: "unverified",
           supersedes_obs_id: null,
           photo_base64: imageMode === "file" ? photoDataUrl : null
@@ -334,9 +330,7 @@
           observed_at: now,
           source_type: "video",
           media_uri: videoLink,
-          subject: "PENDING_EXTRACTION",
-          observation: "Video source URL provided for extraction",
-          confidence: 0.8,
+          text: "Video source URL provided for extraction",
           state: "unverified",
           supersedes_obs_id: null
         });
@@ -347,9 +341,7 @@
             observed_at: now,
             source_type: "video",
             media_uri: "inline://video_clip",
-            subject: "PENDING_EXTRACTION",
-            observation: "Video clip provided for extraction",
-            confidence: 0.85,
+            text: "Video clip provided for extraction",
             state: "unverified",
             supersedes_obs_id: null,
             media_base64: videoClipDataUrl
@@ -361,9 +353,7 @@
             observed_at: now,
             source_type: "video",
             media_uri: `inline://video_frame_${frame.timestampSec}s.jpg`,
-            subject: "PENDING_EXTRACTION",
-            observation: `Video frame at ${frame.timestampSec}s (#${i + 1})`,
-            confidence: 0.8,
+            text: `Video frame at ${frame.timestampSec}s (#${i + 1})`,
             state: "unverified",
             supersedes_obs_id: null,
             photo_base64: frame.dataUrl
@@ -372,35 +362,30 @@
       }
 
       return {
-        schema_version: "1.0.0",
-        media_inputs: {
-          video_url: videoLink || null,
-          audio_url: audioLink || null,
-          image_url: imageLink || null
-        },
+        schema_version: "2.0",
         workorder: {
           workorder_id: woId,
           status: "draft",
-          created_at: now,
-          title: ""
+          priority: "medium",
+          title: "",
+          created_at: now
         },
         asset: {
           asset_id: null,
           make: null,
           model: null,
-          serial_number: null
+          serial_number: null,
+          unit_number: null,
+          vin: null
         },
-        summary: {
-          primary_symptom: transcript,
-          customer_complaint: null,
-          cause: null,
-          correct: null
+        transcript,
+        media: {
+          video_url: videoLink || null,
+          audio_url: audioLink || null,
+          image_url: imageLink || null
         },
-        context_memory: {
-          scope: { workorder_id: woId, asset_id: null },
-          observations,
-          missing_info: []
-        }
+        observations,
+        missing_info: []
       };
     }
 
@@ -411,7 +396,7 @@
 
     document.getElementById("readbackBtn").addEventListener("click", () => {
       const p = buildPayload();
-      const msg = p.summary.primary_symptom || "Media capture ready for draft workorder extraction.";
+      const msg = p.transcript || "Media capture ready for draft workorder extraction.";
       payloadPreview.textContent = JSON.stringify(p, null, 2);
       if ("speechSynthesis" in window) {
         window.speechSynthesis.speak(new SpeechSynthesisUtterance(msg));
@@ -540,7 +525,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             source_type: "text",
-            observation: text,
+            text,
             state: nextStatus === "closed" ? "resolved" : "in_progress",
             supersedes_obs_id: supId,
             resolves_obs_ids: resolvesObsIds,

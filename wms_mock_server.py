@@ -7,10 +7,11 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
-from extractor import extract_workorder_enrichment, to_all_caps_or_none
+from extractor import extract_workorder_enrichment, redact_pii, to_all_caps_or_none
 from memory.store import ContextMemoryStore, InvalidIdError, slugify_id, validate_id
+from workorder_schema import SCHEMA_VERSION, to_v2
 
 app = FastAPI(title="WMS Mock Receiver & Context Memory")
 
@@ -34,15 +35,18 @@ DATA_URL_RE = re.compile(r"^data:image/(?P<ext>[a-zA-Z0-9+.-]+);base64,(?P<b64>.
 class LiveObservationUpdate(BaseModel):
     obs_id: str | None = None
     source_type: str = Field(default="text", pattern="^(audio|image|video|text|fused)$")
-    subject: str | None = None
-    observation: str
+    # What the technician said or typed. "observation" is still accepted from older clients.
+    text: str = Field(validation_alias=AliasChoices("text", "observation"), min_length=1)
+    # Optional cause/correction found in the field, applied to job line `line_no` (default 1).
+    line_no: int | None = Field(default=None, ge=1)
     cause: str | None = None
     correct: str | None = None
-    confidence: float = Field(default=0.9, ge=0.0, le=1.0)
     state: str = Field(default="in_progress", pattern="^(unverified|in_progress|resolved|superseded)$")
     supersedes_obs_id: str | None = None
     media_uri: str | None = None
-    workorder_status: str | None = None
+    workorder_status: str | None = Field(
+        default=None, pattern="^(draft|open|in_progress|pending_review|closed)$"
+    )
     resolve_missing_info: list[str] = Field(default_factory=list)
     # Earlier observations that this update resolves (e.g. the closeout note resolves the
     # findings captured from the glasses/video).
@@ -53,9 +57,8 @@ class LiveObservationUpdate(BaseModel):
 def save_observation_images(payload: dict[str, Any]) -> list[str]:
     saved_paths: list[str] = []
     wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
-    ctx_meta = payload.get("context_memory") if isinstance(payload.get("context_memory"), dict) else {}
     wo_id = validate_id(wo_meta.get("workorder_id") or "unknown_wo", "workorder_id")
-    observations = ctx_meta.get("observations", [])
+    observations = payload.get("observations", [])
 
     if not isinstance(observations, list):
         return saved_paths
@@ -127,38 +130,28 @@ async def receive_workorder(request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _process_workorder(payload: dict[str, Any]) -> dict[str, Any]:
-    wo_meta = payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {}
-    validate_id(wo_meta.get("workorder_id") or "wo-unknown", "workorder_id")
+def _process_workorder(raw_payload: dict[str, Any]) -> dict[str, Any]:
+    payload = to_v2(raw_payload)
+    validate_id(payload["workorder"].get("workorder_id") or "wo-unknown", "workorder_id")
 
     payload = extract_workorder_enrichment(payload)
     saved_images = save_observation_images(payload)
     wo_memory = store.ingest_payload(payload)
-    asset_info = wo_memory.get("asset") or {}
-    summary_info = wo_memory.get("summary") or {}
-    wo_obj = (payload.get("workorder") if isinstance(payload.get("workorder"), dict) else {})
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_file = OUT_DIR / f"wms_{stamp}.json"
     out_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     return {
-        "MAKE": asset_info.get("make"),
-        "MODEL": asset_info.get("model"),
-        "SERIAL NUMBER": asset_info.get("serial_number"),
-        "WORKORDER ID": wo_memory.get("workorder_id"),
-        "WORKORDER TITLE": wo_memory.get("title"),
-        "CUSTOMER COMPLAINT": summary_info.get("customer_complaint"),
-        "CAUSE": summary_info.get("cause"),
-        "CORRECT": summary_info.get("correct"),
-        "JOB LINES": summary_info.get("job_lines") or [],
+        **store.header(wo_memory),
+        "schema_version": SCHEMA_VERSION,
         "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
         "workorder": {
             "workorder_id": wo_memory.get("workorder_id"),
             "status": wo_memory.get("status"),
             "title": wo_memory.get("title"),
             "workorder_draft_timestamp": wo_memory.get("workorder_draft_timestamp"),
-            "original_source_data": wo_memory.get("original_source_data") or wo_obj.get("original_source_data") or {},
+            "original_source_data": wo_memory.get("original_source_data") or {},
         },
         "draft_memory": wo_memory.get("draft_memory"),
         "extraction_meta": wo_memory.get("extraction_meta"),
@@ -166,6 +159,7 @@ def _process_workorder(payload: dict[str, Any]) -> dict[str, Any]:
         "saved_to": str(out_file),
         "saved_images": saved_images,
         "observations": wo_memory.get("observations", []),
+        "missing_info": wo_memory.get("missing_info", []),
     }
 
 
@@ -185,31 +179,26 @@ def append_observation(workorder_id: str, update: LiveObservationUpdate):
 
     now = datetime.now(timezone.utc).isoformat()
     next_num = len(wo.get("observations", [])) + 1
-    summary_info = wo.get("summary") or {}
 
-    complaint_caps = to_all_caps_or_none(summary_info.get("customer_complaint")) or "GENERAL EQUIPMENT INSPECTION"
-    cause_caps = to_all_caps_or_none(update.cause) or to_all_caps_or_none(summary_info.get("cause"))
-    correct_caps = to_all_caps_or_none(update.correct) or to_all_caps_or_none(
-        update.observation if update.state == "resolved" else summary_info.get("correct")
-    )
-
-    # Keep what the technician actually said/typed; the summary lines follow it.
-    note_caps = to_all_caps_or_none(update.observation)
-    obs_parts = [f"NOTE: {note_caps}"] if note_caps else []
-    obs_parts.append(f"CUSTOMER COMPLAINT: {complaint_caps}")
-    if cause_caps:
-        obs_parts.append(f"CAUSE: {cause_caps}")
-    if correct_caps:
-        obs_parts.append(f"CORRECT: {correct_caps}")
+    job_lines = [dict(line) for line in wo.get("job_lines") or []]
+    cause_caps = to_all_caps_or_none(update.cause)
+    correct_caps = to_all_caps_or_none(update.correct)
+    if cause_caps or correct_caps:
+        line_no = update.line_no or 1
+        target = next((line for line in job_lines if line.get("line_no") == line_no), None)
+        if target is None:
+            raise HTTPException(status_code=422, detail=f"Job line {line_no} does not exist on {workorder_id}")
+        if cause_caps:
+            target["cause"] = cause_caps
+        if correct_caps:
+            target["correct"] = correct_caps
 
     new_obs = {
         "obs_id": update.obs_id or f"obs-{next_num:03d}",
         "observed_at": now,
         "source_type": update.source_type,
+        "text": re.sub(r"\s+", " ", redact_pii(update.text)).strip().upper(),
         "media_uri": update.media_uri,
-        "subject": (update.subject or wo.get("asset", {}).get("make") or wo["asset_id"]).upper(),
-        "observation": " | ".join(obs_parts),
-        "confidence": update.confidence,
         "state": update.state,
         "supersedes_obs_id": update.supersedes_obs_id,
         "resolves_obs_ids": update.resolves_obs_ids,
@@ -219,25 +208,12 @@ def append_observation(workorder_id: str, update: LiveObservationUpdate):
         "workorder": {
             "workorder_id": wo["workorder_id"],
             "status": update.workorder_status or wo.get("status", "in_progress"),
-            "priority": wo.get("priority", "medium"),
-            "title": wo.get("title", workorder_id)[:200],
             "workorder_draft_timestamp": wo.get("workorder_draft_timestamp") or now,
-            "original_source_data": wo.get("original_source_data") or {},
         },
-        "asset": wo.get("asset", {"asset_id": wo["asset_id"]}),
-        "summary": {
-            **summary_info,
-            "customer_complaint": complaint_caps,
-            "cause": cause_caps,
-            "correct": correct_caps,
-        },
-        "extraction_meta": wo.get("extraction_meta") or {},
-        "context_memory": {
-            "observations": [new_obs],
-            "missing_info": [
-                m for m in wo.get("missing_info", []) if m not in set(update.resolve_missing_info)
-            ],
-        },
+        "asset": wo.get("asset") or {"asset_id": wo["asset_id"]},
+        "job_lines": job_lines,
+        "observations": [new_obs],
+        "missing_info": [],
     }
 
     updated = store.ingest_payload(synthetic_payload, resolved_missing_info=update.resolve_missing_info)
