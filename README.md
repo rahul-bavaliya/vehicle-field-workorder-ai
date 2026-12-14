@@ -12,6 +12,26 @@ Demo: turn what a technician sees and says (Meta glasses / phone video, photos, 
 
 See `docs/context-memory-design.md` for the memory design and `schemas/workorder_context.schema.json` for the payload.
 
+## Payload (schema v2)
+
+```json
+{
+  "schema_version": "2.0",
+  "workorder": { "workorder_id": "wo-…", "status": "draft", "priority": "medium", "title": "", "created_at": "…" },
+  "asset": { "asset_id": null, "make": null, "model": null, "serial_number": null, "unit_number": null, "vin": null },
+  "transcript": "what the technician said",
+  "media": { "video_url": null, "audio_url": null, "image_url": null },
+  "observations": [
+    { "obs_id": "obs-001", "observed_at": "…", "source_type": "audio", "text": "…", "media_uri": null, "state": "unverified" }
+  ],
+  "missing_info": []
+}
+```
+
+Extraction adds `job_lines` (one per job: `line_no`, `job_type`, `title`, `customer_complaint`, `cause`, `correct`) and fills in the asset and title. The header CUSTOMER COMPLAINT / CAUSE / CORRECT are derived from the job lines, not stored. Older v1 payloads (`summary` / `context_memory` / `media_inputs`) and work order files saved by older versions are still accepted and converted (`workorder_schema.py`).
+
+Live updates (`POST /memory/workorders/{id}/observations`) take `text` (or the older `observation`), and an optional `line_no` with `cause` / `correct` to update one job line.
+
 ## Run it
 
 ```bash

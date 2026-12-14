@@ -1,5 +1,6 @@
 import extractor
 from extractor import _deterministic_extract, extract_workorder_enrichment
+from workorder_schema import header_fields
 
 TRANSCRIPT_135P = (
     "Okay, I'm at the John Deere 135P excavator on the north site. "
@@ -15,8 +16,8 @@ def _payload(transcript):
     return {
         "workorder": {"workorder_id": "wo-lines", "title": ""},
         "asset": {},
-        "summary": {"primary_symptom": transcript},
-        "context_memory": {"observations": [{"obs_id": "obs-001", "source_type": "audio", "observation": transcript}]},
+        "transcript": transcript,
+        "observations": [{"obs_id": "obs-001", "source_type": "audio", "text": transcript}],
     }
 
 
@@ -33,10 +34,9 @@ def test_header_summarises_all_job_lines():
     payload = extract_workorder_enrichment(_payload(TRANSCRIPT_135P))
     title = payload["workorder"]["title"]
     assert title == "EQUIPMENT CLEANING & WASH, WALK-AROUND INSPECTION, CAB INTERIOR CLEANING"
-    summary = payload["summary"]
-    assert summary["customer_complaint"] == "MUD AND DEBRIS BUILDUP; MACHINE INSPECTION REQUESTED; CAB INTERIOR DIRTY"
-    assert [line["line_no"] for line in summary["job_lines"]] == [1, 2, 3]
-    assert payload["draft_memory"]["job_lines"] == summary["job_lines"]
+    header = header_fields(payload["job_lines"])
+    assert header["customer_complaint"] == "MUD AND DEBRIS BUILDUP; MACHINE INSPECTION REQUESTED; CAB INTERIOR DIRTY"
+    assert [line["line_no"] for line in payload["job_lines"]] == [1, 2, 3]
 
 
 def test_and_between_jobs_is_split():
@@ -46,14 +46,14 @@ def test_and_between_jobs_is_split():
 
 def test_single_job_keeps_single_line_and_header():
     payload = extract_workorder_enrichment(_payload("Bobcat T770, left track is worn, remove and replace the track."))
-    lines = payload["summary"]["job_lines"]
+    lines = payload["job_lines"]
     assert len(lines) == 1
     assert lines[0]["job_type"] == "track_service"
     assert payload["workorder"]["title"] == "SKID STEER TRACK REMOVAL"
 
 
 def test_unrecognised_text_falls_back_to_one_general_line():
-    lines = extract_workorder_enrichment(_payload("Customer says it makes a strange noise"))["summary"]["job_lines"]
+    lines = extract_workorder_enrichment(_payload("Customer says it makes a strange noise"))["job_lines"]
     assert len(lines) == 1
     assert lines[0]["job_type"] == "general"
 
@@ -76,7 +76,7 @@ def test_llm_job_lines_are_normalised(monkeypatch):
     monkeypatch.setattr(extractor, "_call_gemini_multimodal", fake_gemini)
 
     payload = extract_workorder_enrichment(_payload(TRANSCRIPT_135P))
-    lines = payload["summary"]["job_lines"]
+    lines = payload["job_lines"]
     assert payload["extraction_meta"]["source"] == "gemini"
     assert [(line["line_no"], line["job_type"], line["title"]) for line in lines] == [
         (1, "machine_wash", "WASH MACHINE"),
